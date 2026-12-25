@@ -32,6 +32,7 @@ struct Run {
     std::map<std::string, Lookup> lookups;
     std::set<uint16_t> tcpBound;  // ports asked for by number
     std::set<Addr> udpArrived;    // destinations that really got a datagram
+    std::set<Addr> refused6;      // refused the relay over IPv6, answered over IPv4
     std::set<std::string> blind;  // reasons why part of the run was not observed
     std::set<std::string> relayNotes;
     int exitCode = -1;
@@ -43,7 +44,7 @@ struct Known {
     std::optional<bool> hasA, hasAaaa;
 };
 
-enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address };
+enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address, Refused };
 
 struct Finding {
     Kind kind;

@@ -136,6 +136,15 @@ struct Judge {
         }
     }
 
+    void refused(const Run& r, const Event& e, int n) {
+        if (e.proto != Proto::Tcp || !r.refused6.contains(e.addr)) return;
+        auto names = namesOf(r, e.addr);
+        std::string name = names.empty() ? e.addr.ipText() : names.front();
+        if (!ignored(name, e.addr.port))
+            add(Kind::Refused, name + ":" + std::to_string(e.addr.port), e,
+                "The server refused the connection to " + e.addr.text() + " and accepted one over IPv4.", n);
+    }
+
     // Reports what r opened on IPv4 only. The other run helps to tell a service,
     // which has the same port each time, from test servers, checks at startup and
     // UDP clients that choose where they send from.
@@ -174,6 +183,7 @@ const char* title(Kind k) {
         case Kind::NoAaaaQuery: return "IPv6 address never looked up";
         case Kind::AaaaIgnored: return "IPv6 address known but not tried";
         case Kind::Listener: return "Listens on IPv4 only";
+        case Kind::Refused: return "Destination refuses IPv6";
         case Kind::NoIpv6Address: return "Destination has no IPv6 address";
     }
     return "";
@@ -198,7 +208,8 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
         if (!outbound(e) || !outside(e.addr)) continue;
         if (e.addr.v6)
             // A UDP connect alone is an address check, not traffic.
-            j.v.seen6 += e.proto == Proto::Udp && e.act == Act::Connect && !r.udpArrived.contains(e.addr) ? 0 : n;
+            j.v.seen6 += e.proto == Proto::Udp && e.act == Act::Connect && !r.udpArrived.contains(e.addr) ? 0 : n,
+                j.refused(r, e, n);
         else
             j.contact(r, e, n, false);
     }

@@ -78,6 +78,8 @@ struct Relay::Pipe {
     Addr to;
     std::string name;
     std::vector<Addr> next;
+    Addr dialed;
+    bool refused6 = false;
     std::string tap;                // DNS over TCP answers
 };
 
@@ -234,7 +236,8 @@ void Relay::dialNext(const std::shared_ptr<Pipe>& p) {
         Addr t = p->next.front();
         p->next.erase(p->next.begin());
         p->fd[1] = dial(t, SOCK_STREAM);
-        if (p->fd[1] && p->to.v6 && !t.v6 && p->to.port != 53 && !o_.connectTo.contains(p->name))
+        p->dialed = t;
+        if (p->fd[1] && p->to.v6 && !t.v6 && !p->refused6 && p->to.port != 53 && !o_.connectTo.contains(p->name))
             run_.relayNotes.insert("This machine could not reach " + p->to.text() + " over IPv6, so the relay used the IPv4 address of " +
                                    p->name + ". That the server itself answers over IPv6 was not checked.");
     }
@@ -251,8 +254,14 @@ void Relay::dialNext(const std::shared_ptr<Pipe>& p) {
             int err = 0;
             socklen_t n = sizeof err;
             getsockopt(p->fd[1].get(), SOL_SOCKET, SO_ERROR, &err, &n);
-            if (err) return dialNext(p);
+            if (err) {
+                // Refused means that the server was reached. Any other error can
+                // be the fault of this machine's own IPv6.
+                p->refused6 |= err == ECONNREFUSED && p->dialed.v6;
+                return dialNext(p);
+            }
             p->connected = true;
+            if (p->refused6 && !p->dialed.v6) run_.refused6.insert(p->to);
         }
         pump(p, 1);
     });

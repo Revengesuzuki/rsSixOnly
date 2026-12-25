@@ -15,6 +15,7 @@ const char* id(Kind k) {
         case Kind::AaaaIgnored: return "ipv6-not-tried";
         case Kind::Listener: return "listens-on-ipv4-only";
         case Kind::NoIpv6Address: return "destination-without-ipv6";
+        case Kind::Refused: return "destination-refuses-ipv6";
     }
     return "";
 }
@@ -57,11 +58,11 @@ std::string runJson(const Run* r) {
     return "{\"exit_code\": " + std::to_string(r->exitCode) + ", \"stopped\": " + (r->stopped ? "true" : "false") + "}";
 }
 
-// Program and host names must not turn into markup.
+// Program and host names must not turn into markup or links.
 std::string cell(const std::string& s) {
     std::string out;
     for (char c : s) {
-        if (std::string_view("|<>&*_`[]\\~").find(c) != std::string_view::npos) out += "&#" + std::to_string(int(c)) + ";";
+        if (std::string_view("|<>&*_`[]\\~.@#:").find(c) != std::string_view::npos) out += "&#" + std::to_string(int(c)) + ";";
         else out += static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
     }
     return out;
@@ -113,8 +114,8 @@ std::string markdown(const Verdict& v) {
     if (!v.findings.empty()) {
         out += "| Finding | Where | Program | Evidence |\n|---|---|---|---|\n";
         for (auto& f : v.findings)
-            out += std::string("| ") + title(f.kind) + " | " + cell(f.target) + " (" + protoName(f.proto) + ") | " + cell(f.who) + " | " +
-                   cell(f.evidence) + " |\n";
+            out += std::string("| ") + title(f.kind) + " | <code>" + cell(f.target) + "</code> (" + protoName(f.proto) + ") | <code>" +
+                   cell(f.who) + "</code> | " + cell(f.evidence) + " |\n";
         out += "\n";
     }
     for (auto& u : v.unchecked) out += "- Not checked: " + cell(u) + "\n";
