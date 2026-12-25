@@ -33,6 +33,17 @@ bool triedIpv6(const Run& r, const std::string& name, const Event& v4) {
     return false;
 }
 
+// Resolvers also run those address checks when a name has several IPv4 addresses
+// and the program goes on over TCP.
+bool addressCheck(const Run& r, const std::string& name, const Event& e) {
+    if (e.proto != Proto::Udp || e.act != Act::Connect) return false;
+    auto it = r.lookups.find(name);
+    return it != r.lookups.end() && std::ranges::any_of(r.events, [&](auto& p) {
+        return p.first.act == Act::Connect && p.first.proto == Proto::Tcp && p.first.addr.port == e.addr.port &&
+               (it->second.a.contains(p.first.addr.host()) || it->second.aaaa.contains(p.first.addr.host()));
+    });
+}
+
 bool touched(const Run& r, const std::string& name) {
     auto it = r.lookups.find(name);
     if (it == r.lookups.end()) return false;
@@ -76,7 +87,7 @@ struct Judge {
             return;
         }
         for (auto& name : names)
-            if (ignored(name, e.addr.port) || triedIpv6(r, name, e)) return;
+            if (ignored(name, e.addr.port) || triedIpv6(r, name, e) || addressCheck(r, name, e)) return;
         auto& name = names.front();
         auto& l = r.lookups.at(name);
         std::string target = name + ":" + std::to_string(e.addr.port);
