@@ -34,3 +34,9 @@ jobs:
       - name: The finding failed the step
         if: steps.four.outcome != 'failure'
         run: exit 1
+      - name: A database on the runner is reachable
+        run: |
+          sudo systemctl start postgresql
+          sudo -E "$RUNNER_TEMP/rssixonly/rssixonly" --host-port 5432 --json "$RUNNER_TEMP/r.json" -- \
+            sh -c 'pg_isready -h 127.0.0.1 && curl -sS -o /dev/null https://www.google.com/'
+          jq -e '.result == "no-dependency"' "$RUNNER_TEMP/r.json"
