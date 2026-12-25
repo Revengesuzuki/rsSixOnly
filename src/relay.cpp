@@ -83,6 +83,10 @@ struct Relay::Pipe {
 
 Relay::Relay(Loop& loop, Sandbox& box, const RunOptions& o, Run& run) : loop_(loop), box_(box), o_(o), run_(run) {
     openDns(*Addr::parse(kGate6, 53));
+    for (auto& [a, fd] : box_.hostSockets()) {
+        loop_.watch(fd.get(), EPOLLIN, [this, n = fd.get(), to = a](uint32_t) { accept(n, to); });
+        sockets_[{Proto::Tcp, a}] = std::move(fd);
+    }
 }
 
 Relay::~Relay() {
@@ -112,12 +116,13 @@ void Relay::openDns(const Addr& at) {
     sockets_[{Proto::Tcp, at}] = std::move(t);
 }
 
-void Relay::answerDns(int fd, const Addr&) {
+void Relay::answerDns(int fd, const Addr& at) {
     uint8_t b[65535];
     auto q = std::make_shared<Question>();
     q->peerLen = sizeof q->peer;
     ssize_t n = recvfrom(fd, b, sizeof b, 0, reinterpret_cast<sockaddr*>(&q->peer), &q->peerLen);
     if (n <= 0) return;
+    run_.udpArrived.insert(at);
     if (auto own = dns::localhost({b, size_t(n)}); !own.empty()) {
         sendto(fd, own.data(), own.size(), 0, reinterpret_cast<sockaddr*>(&q->peer), q->peerLen);
         return;
@@ -172,7 +177,8 @@ void Relay::expect(Proto proto, const Addr& to) {
         // UDP is taken but not passed on.
         loop_.watch(n, EPOLLIN, [this, n, to](uint32_t) {
             char b[2048];
-            while (recv(n, b, sizeof b, 0) > 0) {}
+            while (recv(n, b, sizeof b, 0) >= 0) {}
+            run_.udpArrived.insert(to);
             run_.relayNotes.insert("UDP to " + to.text() + " was sent, but the relay does not pass UDP on.");
         });
     }
@@ -180,6 +186,7 @@ void Relay::expect(Proto proto, const Addr& to) {
 }
 
 std::vector<Addr> Relay::targets(const Addr& to, std::string& name) {
+    if (to.scope() == Scope::Loopback) return {to};  // --host-port
     if (to.port == 53) {
         for (auto& r : o_.resolvers)
             if (to.scope() == Scope::Inside || r.v6 == to.v6) return {r};
@@ -232,7 +239,9 @@ void Relay::dialNext(const std::shared_ptr<Pipe>& p) {
                                    p->name + ". That the server itself answers over IPv6 was not checked.");
     }
     if (!p->fd[1]) {
-        run_.relayNotes.insert("The program used IPv6 for " + p->to.text() + ", but the relay could not reach it.");
+        run_.relayNotes.insert(p->to.scope() == Scope::Loopback
+                                   ? "Port " + std::to_string(p->to.port) + " of this machine stopped answering during the run."
+                                   : "The program used IPv6 for " + p->to.text() + ", but the relay could not reach it.");
         return finish(p, true);
     }
     loop_.watch(p->fd[1].get(), EPOLLOUT, [this, w = std::weak_ptr(p)](uint32_t) {

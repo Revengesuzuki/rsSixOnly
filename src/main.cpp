@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include <arpa/inet.h>
-#include <netdb.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 
 #include <cstdio>
@@ -11,6 +13,7 @@
 #include <sstream>
 
 #include "dns.hpp"
+#include "report.hpp"
 #include "run.hpp"
 
 namespace {
@@ -29,6 +32,9 @@ options:
   --ignore WHAT        do not report a name, an address or a :port (repeatable)
   --connect-to N=A:P   send connections for name N to address A, port P
   --dns ADDR           ask this resolver instead of the one in /etc/resolv.conf
+  --host-port PORT     let the command reach this TCP port of the machine's own
+                       127.0.0.1 or ::1, for example a database (repeatable)
+  --json FILE          also write the result to FILE
   --version, --help
 
 exit code:
@@ -75,6 +81,20 @@ std::map<Addr, std::string> hostsFile() {
         if (in >> ip >> name)
             if (auto a = Addr::parse(ip)) out.emplace(*a, name);
     }
+    return out;
+}
+
+std::set<Addr> ownAddresses() {
+    std::set<Addr> out;
+    ifaddrs* all = nullptr;
+    if (getifaddrs(&all) != 0) return out;
+    for (auto* i = all; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+        sockaddr_storage ss{};
+        std::memcpy(&ss, i->ifa_addr, sizeof(sockaddr_in));
+        if (auto a = Addr::from(ss, sizeof(sockaddr_in))) out.insert(a->host());
+    }
+    freeifaddrs(all);
     return out;
 }
 
@@ -134,38 +154,56 @@ private:
     bool haveNss_ = false;
 };
 
-const char* protoName(Proto p) { return p == Proto::Udp ? "udp" : "tcp"; }
-
-void report(const Verdict& v) {
-    std::fflush(stdout);
-    auto& o = std::cerr;
-    o << "\n";
-    for (auto& f : v.findings) {
-        o << title(f.kind) << ": " << f.target << " (" << protoName(f.proto) << ")\n";
-        o << "    " << f.who << (f.count > 1 ? ", " + std::to_string(f.count) + " times" : "") << "\n";
-        o << "    " << f.evidence << "\n";
+// Whether the machine itself has something behind a --host-port. The program
+// sees the port only on the loopback addresses that answer here.
+std::vector<Addr> hostListeners(uint16_t port) {
+    std::vector<Addr> out;
+    for (const char* ip : {"127.0.0.1", "::1"}) {
+        Addr a = *Addr::parse(ip, port);
+        sockaddr_storage ss;
+        socklen_t len = a.to(ss);
+        Fd fd(socket(a.v6 ? AF_INET6 : AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+        if (fd && connect(fd.get(), reinterpret_cast<sockaddr*>(&ss), len) == 0) out.push_back(a);
     }
-    for (auto& n : v.notes) o << "note: " << n << "\n";
-    switch (v.code()) {
-        case 0: o << "rssixonly: no IPv4 dependency in what this run did\n"; break;
-        case 1:
-            o << "rssixonly: " << v.findings.size() << (v.findings.size() == 1 ? " IPv4 dependency\n" : " IPv4 dependencies\n");
-            for (auto& u : v.unchecked) o << "  also: " << u << "\n";
-            break;
-        default:
-            o << "rssixonly: could not check\n";
-            for (auto& u : v.unchecked) o << "  " << u << "\n";
-    }
-    if (std::getenv("GITHUB_ACTIONS")) {
-        for (auto& f : v.findings) std::cout << "::warning title=" << title(f.kind) << "::" << f.target << " - " << f.who << ". " << f.evidence << "\n";
-        std::cout.flush();
-    }
+    if (out.empty()) throw std::runtime_error("could not check: nothing on this machine listens on 127.0.0.1 or ::1, port " + std::to_string(port));
+    return out;
 }
 
-int real(int argc, char** argv) {
+// Where the result goes besides the terminal.
+class Output {
+public:
+    // Opened before the command runs: a wrong path is noticed at once, and an
+    // old report cannot be mistaken for a new one.
+    void open(const std::string& path) {
+        file_.reset(::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644));
+        if (!file_) throw std::runtime_error("cannot write " + path + ": " + std::strerror(errno));
+        const char *u = std::getenv("SUDO_UID"), *g = std::getenv("SUDO_GID");
+        struct stat st{};
+        if (geteuid() == 0 && u && g && fstat(file_.get(), &st) == 0 && S_ISREG(st.st_mode) &&
+            fchown(file_.get(), uid_t(std::atoi(u)), gid_t(std::atoi(g))) != 0)
+            std::cerr << "rssixonly: " << path << " stays owned by root\n";
+    }
+    void write(const Verdict& v, const Run* normal, const Run* six) {
+        if (file_) put(file_.get(), json(v, RSSIXONLY_VERSION, normal, six), "the JSON report");
+        if (!std::getenv("GITHUB_ACTIONS")) return;
+        std::cout << annotations(v) << std::flush;
+        if (const char* page = std::getenv("GITHUB_STEP_SUMMARY"); page && *page)
+            if (Fd f(::open(page, O_WRONLY | O_APPEND | O_CLOEXEC)); f) put(f.get(), markdown(v), "the workflow summary");
+    }
+
+private:
+    static void put(int fd, const std::string& text, const char* what) {
+        if (::write(fd, text.data(), text.size()) != ssize_t(text.size())) std::cerr << "rssixonly: could not write " << what << "\n";
+    }
+    Fd file_;
+};
+
+int real(int argc, char** argv, Output& out) {
     RunOptions o;
     Context ctx;
     bool once = false, loopback4 = true;
+    std::string jsonFile;
+    std::set<uint16_t> hostPorts;
     o.resolvers = systemResolvers();
     int i = 1;
     auto value = [&](const std::string& opt) -> std::string {
@@ -195,11 +233,16 @@ int real(int argc, char** argv) {
             auto eq = s.find('=');
             if (eq == std::string::npos) throw Usage("--connect-to needs NAME=ADDRESS:PORT");
             o.connectTo[s.substr(0, eq)] = parseTarget(s.substr(eq + 1));
-        } else if (a.starts_with("-")) throw Usage("unknown option " + a);
+        } else if (a == "--host-port") hostPorts.insert(parseTarget("127.0.0.1:" + value(a)).port);
+        else if (a == "--json") jsonFile = value(a);
+        else if (a.starts_with("-")) throw Usage("unknown option " + a);
         else break;
     }
     o.sandbox.command.assign(argv + i, argv + argc);
     if (o.sandbox.command.empty()) throw Usage("no command given");
+    if (!jsonFile.empty()) out.open(jsonFile);
+    for (uint16_t port : hostPorts)
+        for (auto& a : hostListeners(port)) o.sandbox.hostPorts.push_back(a);
 
     signal(SIGINT, SIG_IGN);  // the command gets it, and the report still comes out
     signal(SIGPIPE, SIG_IGN);
@@ -223,6 +266,7 @@ int real(int argc, char** argv) {
     Run six = runCommand(o);
 
     ctx.hostsFile = hostsFile();
+    ctx.own = ownAddresses();
     const Run* n = normal ? &*normal : nullptr;
     for (auto& name : namesToCheck(n, six)) {
         Known k;
@@ -233,22 +277,32 @@ int real(int argc, char** argv) {
     Verdict v = judge(n, six, ctx);
     if (six.exitCode == 126 || six.exitCode == 127)
         v.unchecked.insert(v.unchecked.begin(), "The command could not be started.");
-    report(v);
+    std::fflush(stdout);
+    print(std::cerr, v);
+    out.write(v, n, &six);
     return v.code();
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+    Output out;
+    std::string problem;
     try {
-        return real(argc, argv);
+        return real(argc, argv, out);
     } catch (const Usage& e) {
         std::cerr << "rssixonly: " << e.what() << "\n\n" << kUsage;
+        return 2;
     } catch (const SetupError& e) {
-        std::cerr << "rssixonly: could not check: " << e.what() << "\n";
+        problem = std::string("could not check: ") + e.what();
+        std::cerr << "rssixonly: " << problem << "\n";
         if (geteuid() != 0) std::cerr << "  If this system blocks unprivileged user namespaces, run it with sudo.\n";
     } catch (const std::exception& e) {
-        std::cerr << "rssixonly: " << e.what() << "\n";
+        problem = e.what();
+        std::cerr << "rssixonly: " << problem << "\n";
     }
+    Verdict v;
+    v.unchecked.push_back(problem);
+    out.write(v, nullptr, nullptr);
     return 2;
 }

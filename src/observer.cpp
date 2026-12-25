@@ -74,6 +74,7 @@ std::string Observer::who(int tgid) {
         if (arg == "-m" && std::getline(f, arg, '\0')) name += " -m " + arg.substr(0, 60);
         else if (!arg.empty() && arg[0] != '-') name += " " + base(arg).substr(0, 60);
     }
+    std::ranges::replace_if(name, [](unsigned char c) { return c < 32 || c == 127; }, '?');
     return name;
 }
 
@@ -98,7 +99,8 @@ void Observer::record(Act act, int tgid, int sock, const Addr& given) {
         auto s = a.scope();
         bool outside = s == Scope::External || s == Scope::TestNet;
         if (proto == Proto::Udp && a.port != 0 && !outside) act = Act::UdpBind;
-        else if (!outside) return;
+        else if (proto == Proto::Tcp && a.port != 0) run_.tcpBound.insert(a.port);
+        if (act == Act::Bind && !outside) return;
     }
     run_.events[{act, proto, a, who(tgid)}]++;
     if (act == Act::Connect || act == Act::Send) onOutbound_(proto, a);

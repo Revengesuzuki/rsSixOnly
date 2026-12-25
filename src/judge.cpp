@@ -52,14 +52,38 @@ bool touched(const Run& r, const std::string& name) {
     return false;
 }
 
+// A program can also carry both kinds of address with it, as a DNS server does
+// with the root servers.
+bool alsoFixedIpv6(const Run& r, const Event& v4) {
+    return std::ranges::any_of(r.events, [&](auto& p) {
+        auto& e = p.first;
+        return outbound(e) && e.addr.v6 && outside(e.addr) && e.who == v4.who && e.proto == v4.proto && e.addr.port == v4.addr.port &&
+               (e.proto != Proto::Udp || e.act == Act::Send || v4.act == Act::Connect) && namesOf(r, e.addr).empty();
+    });
+}
+
 struct Judge {
     const Context& ctx;
+    const Run* normal;
     Verdict v;
     std::set<std::string> notes;
+    std::set<Addr> quietUdp;  // connected to, but never sent to
 
     bool ignored(const std::string& host, uint16_t port) const {
         return ctx.ignore.contains(host) || ctx.ignore.contains(":" + std::to_string(port)) ||
                ctx.ignore.contains(host + ":" + std::to_string(port));
+    }
+
+    // Connecting a UDP socket sends nothing. Programs do it to learn which
+    // address of their own faces a network, and any destination will do.
+    bool sendsNothing(const Event& e, const std::vector<std::string>& names) const {
+        if (e.proto != Proto::Udp || e.act != Act::Connect) return false;
+        if (!normal) return names.empty();
+        return std::ranges::none_of(normal->udpArrived, [&](const Addr& a) {
+            if (a == e.addr) return true;
+            auto also = namesOf(*normal, a);
+            return a.port == e.addr.port && std::ranges::any_of(also, [&](auto& s) { return std::ranges::find(names, s) != names.end(); });
+        });
     }
 
     void add(Kind k, std::string target, const Event& e, std::string why, int n) {
@@ -74,12 +98,19 @@ struct Judge {
     void contact(const Run& r, const Event& e, int n, bool fromNormal) {
         std::string tail = fromNormal ? " Seen in the normal run; without IPv4 the program never got to this address." : "";
         auto names = namesOf(r, e.addr);
+        bool silent = sendsNothing(e, names);
+        if (silent && !names.empty()) return;
         if (names.empty()) {
             if (ignored(e.addr.ipText(), e.addr.port)) return;
-            if (e.addr.scope() == Scope::TestNet) {
-                notes.insert(e.addr.text() + " is a documentation address (RFC 5737), not counted.");
+            if (silent) {
+                quietUdp.insert(e.addr);
                 return;
             }
+            if (e.addr.scope() == Scope::TestNet) {
+                notes.insert(e.addr.text() + " belongs to a block that no real network uses, not counted.");
+                return;
+            }
+            if (alsoFixedIpv6(r, e)) return;
             auto h = ctx.hostsFile.find(e.addr.host());
             add(Kind::Literal, e.addr.text(), e,
                 (h != ctx.hostsFile.end() ? "The address comes from /etc/hosts (" + h->second + ")."
@@ -105,17 +136,33 @@ struct Judge {
         }
     }
 
-    void listeners(const Run& r) {
+    // Reports what r opened on IPv4 only. The other run helps to tell a service,
+    // which has the same port each time, from test servers, checks at startup and
+    // UDP clients that choose where they send from.
+    void listeners(const Run& r, const Run* other, bool fromNormal) {
         std::set<std::pair<Proto, uint16_t>> six;
-        auto open = [](const Addr& a) { return a.scope() == Scope::Any || a.scope() == Scope::Inside; };
-        auto server = [](const Event& e) { return e.act == Act::Listen || e.act == Act::UdpBind; };
         for (auto& [e, n] : r.events)
-            if (server(e) && e.addr.v6 && open(e.addr)) six.emplace(e.proto, e.addr.port), v.seen6 += n;
-        for (auto& [e, n] : r.events)
-            if (server(e) && !e.addr.v6 && open(e.addr) && !six.contains({e.proto, e.addr.port}) &&
-                !ignored(e.addr.ipText(), e.addr.port))
-                add(Kind::Listener, "port " + (e.addr.port >= 32768 ? "chosen at run time" : std::to_string(e.addr.port)), e,
-                    "Bound to " + e.addr.ipText() + ", and nothing listened on the same port over IPv6.", n);
+            if (server(e) && e.addr.v6) six.emplace(e.proto, e.addr.port), v.seen6 += fromNormal ? 0 : n;
+        for (auto& [e, n] : r.events) {
+            if (!server(e) || e.addr.v6 || six.contains({e.proto, e.addr.port}) || ignored(e.addr.ipText(), e.addr.port)) continue;
+            // A run that ended before any port was open says nothing about ports.
+            bool none = !other || std::ranges::none_of(other->events, [&](auto& p) { return server(p.first) && p.first.proto == e.proto; });
+            if (fromNormal && !none) continue;
+            if (asked(r, e) && (none || asked(*other, e)))
+                add(Kind::Listener, "port " + std::to_string(e.addr.port), e,
+                    "Bound to " + e.addr.ipText() + ", and nothing listened on the same port over IPv6." +
+                        (fromNormal ? " Seen in the normal run; without IPv4 the program opened no port." : ""), n);
+            else if (e.proto == Proto::Tcp)
+                notes.insert(e.who + " listened on IPv4 only, on a port that is different in each run. Not counted.");
+        }
+    }
+    static bool server(const Event& e) {
+        return (e.act == Act::Listen || e.act == Act::UdpBind) && (e.addr.scope() == Scope::Any || e.addr.scope() == Scope::Inside);
+    }
+    // Was this port asked for by number?
+    static bool asked(const Run& r, const Event& e) {
+        if (e.act == Act::Listen) return r.tcpBound.contains(e.addr.port);
+        return std::ranges::any_of(r.events, [&](auto& p) { return p.first.act == Act::UdpBind && p.first.addr.port == e.addr.port; });
     }
 };
 
@@ -142,14 +189,16 @@ std::set<std::string> namesToCheck(const Run* normal, const Run& sixOnly) {
 }
 
 Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
-    Judge j{ctx, {}, {}};
+    Judge j{ctx, normal, {}, {}, {}};
     for (auto& [e, n] : r.events) {
-        if (e.act == Act::Bind && !e.addr.v6 && outside(e.addr) && !j.ignored(e.addr.ipText(), e.addr.port))
-            j.add(Kind::Literal, e.addr.ipText(), e, "The program tried to bind to this address.", n);
+        if (e.act == Act::Bind && !e.addr.v6 && outside(e.addr) && !j.ignored(e.addr.ipText(), e.addr.port)) {
+            if (ctx.own.contains(e.addr.host())) j.add(Kind::Literal, e.addr.ipText(), e, "The program tried to bind to this address.", n);
+            else j.notes.insert("The program tried to bind to " + e.addr.ipText() + ". This machine has no such address, so that fails with IPv4 as well.");
+        }
         if (!outbound(e) || !outside(e.addr)) continue;
         if (e.addr.v6)
-            // A bare UDP connect is an address check, not traffic.
-            j.v.seen6 += e.proto == Proto::Udp && e.act == Act::Connect ? 0 : n;
+            // A UDP connect alone is an address check, not traffic.
+            j.v.seen6 += e.proto == Proto::Udp && e.act == Act::Connect && !r.udpArrived.contains(e.addr) ? 0 : n;
         else
             j.contact(r, e, n, false);
     }
@@ -162,7 +211,8 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
                                        : std::ranges::any_of(names, [&](auto& s) { return touched(r, s); });
             if (!again) j.contact(*normal, e, n, true);
         }
-    j.listeners(r);
+    j.listeners(r, normal, false);
+    if (normal) j.listeners(*normal, &r, true);
 
     for (auto& [name, l] : r.lookups) {
         if (!l.aaaa.empty() || !l.a.empty()) continue;
@@ -182,6 +232,11 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
             j.v.unchecked.push_back("The command failed (exit " + std::to_string(r.exitCode) +
                                     "). Leave out --once to see whether it also fails with IPv4.");
     }
+    if (auto& q = j.quietUdp; !q.empty())
+        j.notes.insert("The program connected a UDP socket to " + q.begin()->text() +
+                       (q.size() > 1 ? " and " + std::to_string(q.size() - 1) + " more" : "") +
+                       (normal ? " but sent nothing. Programs do that to find their own address."
+                               : ". Leave out --once to see whether it sends anything."));
     for (auto& s : r.relayNotes) j.notes.insert(s);
     j.v.notes.assign(j.notes.begin(), j.notes.end());
     return std::move(j.v);

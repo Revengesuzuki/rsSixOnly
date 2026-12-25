@@ -30,6 +30,8 @@ struct Lookup {
 struct Run {
     std::map<Event, int> events;
     std::map<std::string, Lookup> lookups;
+    std::set<uint16_t> tcpBound;  // ports asked for by number
+    std::set<Addr> udpArrived;    // destinations that really got a datagram
     std::set<std::string> blind;  // reasons why part of the run was not observed
     std::set<std::string> relayNotes;
     int exitCode = -1;
@@ -63,6 +65,7 @@ struct Verdict {
 struct Context {
     std::map<std::string, Known> known;
     std::map<Addr, std::string> hostsFile;
+    std::set<Addr> own;            // addresses of the machine itself
     std::set<std::string> ignore;  // names, addresses or :port
 };
 

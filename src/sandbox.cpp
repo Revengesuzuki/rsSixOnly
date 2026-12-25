@@ -8,7 +8,6 @@
 #include <linux/seccomp.h>
 #include <netinet/in.h>
 #include <poll.h>
-#include <pwd.h>
 #include <sched.h>
 #include <signal.h>
 #include <sys/mount.h>
@@ -21,13 +20,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 
 #include "netlink.hpp"
 
 namespace six {
 namespace {
 
-enum class Tag : int { Socket, Signal, Notify, Reply, Exit, Failed };
+enum class Tag : int { Socket, Signal, Notify, HostPort, Reply, Exit, Failed };
 
 struct Packet {
     Tag tag{};
@@ -147,23 +147,54 @@ void installAndSendFilter(int ctl) {
     close(fd);
 }
 
-// Under sudo the command still runs as the person who typed it.
-void dropToCaller() {
-    if (geteuid() != 0) return;
-    const char *u = getenv("SUDO_UID"), *g = getenv("SUDO_GID");
-    if (!u || !g) return;
-    uid_t uid = uid_t(std::strtoul(u, nullptr, 10));
-    gid_t gid = gid_t(std::strtoul(g, nullptr, 10));
-    if (uid == 0) return;
-    passwd* pw = getpwuid(uid);
-    if (pw ? initgroups(pw->pw_name, gid) : setgroups(1, &gid)) failErrno("initgroups");
-    if (setresgid(gid, gid, gid) || setresuid(uid, uid, uid)) failErrno("setresuid");
-    if (pw) {
-        setenv("HOME", pw->pw_dir, 1);
-        setenv("USER", pw->pw_name, 1);
-        setenv("LOGNAME", pw->pw_name, 1);
+std::string outputOf(const std::string& command) {
+    std::string out;
+    if (FILE* f = popen((command + " 2>/dev/null").c_str(), "r")) {
+        char b[512];
+        for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;) out.append(b, n);
+        pclose(f);
     }
+    return out;
 }
+
+// Under sudo the command still runs as the person who typed it.
+struct Caller {
+    uid_t uid = 0;  // 0 means: stay as we are
+    gid_t gid = 0;
+    std::vector<gid_t> groups;
+    std::string name, home;
+
+    // Asks the system's own tools, because a static program cannot load the
+    // modules that know about users from a directory server.
+    static Caller find() {
+        Caller c;
+        const char *u = getenv("SUDO_UID"), *g = getenv("SUDO_GID");
+        if (geteuid() != 0 || !u || !g) return c;
+        c.uid = uid_t(std::strtoul(u, nullptr, 10));
+        c.gid = gid_t(std::strtoul(g, nullptr, 10));
+        if (c.uid == 0) return c;
+        std::string id = std::to_string(c.uid);
+        std::istringstream ids(outputOf("/usr/bin/id -G " + id));
+        for (gid_t n; ids >> n;) c.groups.push_back(n);
+        if (c.groups.empty()) c.groups.push_back(c.gid);
+        std::istringstream entry(outputOf("/usr/bin/getent passwd " + id));
+        std::string field[6];
+        for (auto& f : field) std::getline(entry, f, ':');
+        c.name = field[0];
+        c.home = field[5];
+        return c;
+    }
+    void become() const {
+        if (uid == 0) return;
+        if (setgroups(groups.size(), groups.data())) failErrno("setgroups");
+        if (setresgid(gid, gid, gid) || setresuid(uid, uid, uid)) failErrno("setresuid");
+        if (!home.empty()) setenv("HOME", home.c_str(), 1);
+        if (!name.empty()) {
+            setenv("USER", name.c_str(), 1);
+            setenv("LOGNAME", name.c_str(), 1);
+        }
+    }
+};
 
 void quietLink() {
     // Without this the link-local address stays unusable for a second.
@@ -178,7 +209,29 @@ void overlay(const std::string& from, const char* onto) {
     if (mount(from.c_str(), real, nullptr, MS_BIND, nullptr) < 0) failErrno(std::string("mounting over ") + onto);
 }
 
-[[noreturn]] void commandProcess(const Sandbox::Options& o, int ctl, int ready, int go) {
+// Bound to a, listening if it is TCP. Empty with errno set if that failed.
+Fd boundSocket(int type, const Addr& a) {
+    Fd s(socket(a.v6 ? AF_INET6 : AF_INET, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+    if (!s) return s;
+    int on = 1;
+    if (a.v6) {
+        setsockopt(s.get(), IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof on);
+        setsockopt(s.get(), IPPROTO_IPV6, 78 /* IPV6_FREEBIND */, &on, sizeof on);
+    } else {
+        setsockopt(s.get(), IPPROTO_IP, IP_FREEBIND, &on, sizeof on);
+    }
+    setsockopt(s.get(), SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    sockaddr_storage ss;
+    socklen_t len = a.to(ss);
+    if (bind(s.get(), reinterpret_cast<sockaddr*>(&ss), len) < 0 || (type == SOCK_STREAM && listen(s.get(), 512) < 0)) {
+        int err = errno;
+        s.reset();
+        errno = err;
+    }
+    return s;
+}
+
+[[noreturn]] void commandProcess(const Sandbox::Options& o, const Caller& caller, int ctl, int ready, int go) {
     try {
         prctl(PR_SET_PDEATHSIG, SIGKILL);
         if (unshare(CLONE_NEWNET | CLONE_NEWNS) < 0) failErrno("creating a network namespace");
@@ -194,11 +247,16 @@ void overlay(const std::string& from, const char* onto) {
         nl::defaultVia("eth0", *Addr::parse(kGate6));
         if (o.ipv4) nl::defaultVia("eth0", *Addr::parse(kGate4));
         if (!o.loopback4) nl::removeLoopback4();
+        for (auto& a : o.hostPorts) {
+            if (!a.v6 && !o.loopback4) continue;
+            Fd s = boundSocket(SOCK_STREAM, a);
+            if (!s || !sendPacket(ctl, {Tag::HostPort, 0, a, {}}, s.get())) failErrno("listening on " + a.text());
+        }
         overlay(o.resolvConf, "/etc/resolv.conf");
         overlay(o.nsswitch, "/etc/nsswitch.conf");
         overlay(o.hosts, "/etc/hosts");
         installAndSendFilter(ctl);
-        dropToCaller();
+        caller.become();
     } catch (const SetupError& e) {
         Packet p{Tag::Failed, 0, {}, {}};
         std::snprintf(p.text, sizeof p.text, "%s", e.what());
@@ -216,23 +274,9 @@ void overlay(const std::string& from, const char* onto) {
 }
 
 void serveSocket(int ctl, const Packet& q) {
-    Packet r{Tag::Reply, 0, {}, {}};
-    Fd s(socket(q.addr.v6 ? AF_INET6 : AF_INET, q.value | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
-    int on = 1;
-    sockaddr_storage ss;
-    socklen_t len = q.addr.to(ss);
-    if (s) {
-        if (q.addr.v6) {
-            setsockopt(s.get(), IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof on);
-            setsockopt(s.get(), IPPROTO_IPV6, 78 /* IPV6_FREEBIND */, &on, sizeof on);
-        } else {
-            setsockopt(s.get(), IPPROTO_IP, IP_FREEBIND, &on, sizeof on);
-        }
-        setsockopt(s.get(), SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-    }
-    if (!s || bind(s.get(), reinterpret_cast<sockaddr*>(&ss), len) < 0 || (q.value == SOCK_STREAM && listen(s.get(), 512) < 0))
-        r.value = errno;
-    sendPacket(ctl, r, r.value ? -1 : s.get());
+    Fd s = boundSocket(q.value, q.addr);
+    Packet r{Tag::Reply, s ? 0 : errno, {}, {}};
+    sendPacket(ctl, r, s.get());
 }
 
 // Everything the command left behind is now a child of the helper.
@@ -247,7 +291,7 @@ void reapLeftovers() {
     }
 }
 
-[[noreturn]] void helperProcess(const Sandbox::Options& o, int ctl) {
+[[noreturn]] void helperProcess(const Sandbox::Options& o, const Caller& caller, int ctl) {
     pid_t cmd = -1;
     try {
         prctl(PR_SET_PDEATHSIG, SIGKILL);
@@ -269,7 +313,7 @@ void reapLeftovers() {
         if (cmd == 0) {
             close(ready[0]);
             close(go[1]);
-            commandProcess(o, ctl, ready[1], go[0]);
+            commandProcess(o, caller, ctl, ready[1], go[0]);
         }
         sigprocmask(SIG_BLOCK, &chld, &old);
         // Ctrl-C belongs to the command. The helper stays to clean up.
@@ -329,6 +373,7 @@ void reapLeftovers() {
 
 Sandbox::Sandbox(const Options& o) {
     int sp[2];
+    const Caller caller = Caller::find();
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sp) < 0) failErrno("socketpair");
     ctl_.reset(sp[0]);
     Fd theirs(sp[1]);
@@ -337,11 +382,12 @@ Sandbox::Sandbox(const Options& o) {
     if (helper_ < 0) failErrno("fork");
     if (helper_ == 0) {
         close(sp[0]);
-        helperProcess(o, sp[1]);
+        helperProcess(o, caller, sp[1]);
     }
     theirs.reset();
     Packet p;
-    bool got = recvPacket(ctl_.get(), p, &notify_);
+    bool got;
+    while ((got = recvPacket(ctl_.get(), p, &notify_)) && p.tag == Tag::HostPort) hostSockets_.emplace_back(p.addr, std::move(notify_));
     if (!got || p.tag != Tag::Notify || !notify_) {
         ctl_.reset();
         waitpid(helper_, nullptr, 0);

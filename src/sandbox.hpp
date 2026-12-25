@@ -20,6 +20,7 @@ public:
         bool ipv4 = false;       // normal run: IPv4 works too
         bool loopback4 = true;   // keep 127.0.0.1
         std::string resolvConf, nsswitch, hosts;  // files mounted over the system's own
+        std::vector<Addr> hostPorts;  // loopback addresses to listen on for the relay
     };
 
     explicit Sandbox(const Options& o);
@@ -30,12 +31,15 @@ public:
     int control() const { return ctl_.get(); }
     // A socket in the outside namespace bound to a, listening if it is TCP.
     Fd outsideSocket(int type, const Addr& a);
+    // The listening sockets for hostPorts, in the namespace of the command.
+    std::vector<std::pair<Addr, Fd>>& hostSockets() { return hostSockets_; }
     // Reads the exit message. Returns false if it was something else.
     bool readExit(int& code);
     void signalCommand(int sig);
 
 private:
     Fd ctl_, notify_;
+    std::vector<std::pair<Addr, Fd>> hostSockets_;
     pid_t helper_ = -1;
     int exit_ = -1;
 };
