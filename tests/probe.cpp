@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// probe MODE [ARG]: uses the network the way MODE says. Exits 0 if that worked.
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+static bool talk(int fd) {
+    char b[8] = {};
+    return send(fd, "ping", 4, MSG_NOSIGNAL) == 4 && recv(fd, b, 4, MSG_WAITALL) == 4 && !std::memcmp(b, "ping", 4);
+}
+
+// Resolves with `ask`, then connects to results of family `use` only (0 = any).
+static int client(const char* host, int ask, int use, int type) {
+    addrinfo h{}, *r = nullptr;
+    h.ai_family = ask;
+    h.ai_socktype = type;
+    if (int e = getaddrinfo(host, "7007", &h, &r)) return std::printf("lookup: %s\n", gai_strerror(e)), 3;
+    for (auto* p = r; p; p = p->ai_next) {
+        if (use && p->ai_family != use) continue;
+        int fd = socket(p->ai_family, type, 0);
+        if (type == SOCK_DGRAM) {
+            if (sendto(fd, "ping", 4, 0, p->ai_addr, p->ai_addrlen) == 4) return 0;
+        } else if (connect(fd, p->ai_addr, p->ai_addrlen) == 0 && talk(fd)) {
+            return 0;
+        }
+        std::perror("connect");
+        close(fd);
+    }
+    return 4;
+}
+
+static int server(int family, int port, bool loopback = false) {
+    int fd = socket(family, SOCK_STREAM, 0), on = 1;
+    sockaddr_in6 s6{};
+    sockaddr_in s4{};
+    s6.sin6_family = AF_INET6;
+    s6.sin6_port = s4.sin_port = htons(uint16_t(port));
+    s4.sin_family = AF_INET;
+    s4.sin_addr.s_addr = htonl(loopback ? INADDR_LOOPBACK : INADDR_ANY);
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    if (family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof on);
+    if (family == AF_INET ? bind(fd, reinterpret_cast<sockaddr*>(&s4), sizeof s4) : bind(fd, reinterpret_cast<sockaddr*>(&s6), sizeof s6)) return -1;
+    return listen(fd, 4) ? -1 : fd;
+}
+
+static int direct(const char* ip, bool mapped) {
+    int fd = socket(mapped ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
+    if (mapped) {
+        sockaddr_in6 s{};
+        s.sin6_family = AF_INET6;
+        s.sin6_port = htons(7007);
+        inet_pton(AF_INET6, (std::string("::ffff:") + ip).c_str(), &s.sin6_addr);
+        return connect(fd, reinterpret_cast<sockaddr*>(&s), sizeof s) ? 4 : 0;
+    }
+    sockaddr_in s{};
+    s.sin_family = AF_INET;
+    s.sin_port = htons(7007);
+    inet_pton(AF_INET, ip, &s.sin_addr);
+    return connect(fd, reinterpret_cast<sockaddr*>(&s), sizeof s) ? 4 : 0;
+}
+
+int main(int argc, char** argv) {
+    std::string m = argc > 1 ? argv[1] : "", a = argc > 2 ? argv[2] : "";
+    if (m == "any") return client(a.c_str(), AF_UNSPEC, 0, SOCK_STREAM);
+    if (m == "ask4") return client(a.c_str(), AF_INET, 0, SOCK_STREAM);
+    if (m == "use4") return client(a.c_str(), AF_UNSPEC, AF_INET, SOCK_STREAM);
+    if (m == "udp-any") return client(a.c_str(), AF_UNSPEC, 0, SOCK_DGRAM);
+    if (m == "udp4") return client(a.c_str(), AF_INET, 0, SOCK_DGRAM);
+    if (m == "direct") return direct(a.c_str(), false);
+    if (m == "mapped") return direct(a.c_str(), true);
+    if (m == "listen4") return server(AF_INET, 7008) < 0;
+    if (m == "listen6") return server(AF_INET6, 7008) < 0;
+    if (m == "listen46") return server(AF_INET, 7008) < 0 || server(AF_INET6, 7008) < 0;
+    if (m == "serve") return server(AF_INET6, 7008) < 0 ? 1 : (pause(), 0);
+    if (m == "loopback") return server(AF_INET, 7008, true) < 0 ? 1 : direct("127.0.0.1", false) ? 0 : 0;
+    if (m == "names") {  // localhost and the machine's own name must lead somewhere usable
+        char own[256] = {};
+        gethostname(own, sizeof own - 1);
+        for (const char* host : {"localhost", static_cast<const char*>(own)}) {
+            addrinfo h{}, *r = nullptr;
+            h.ai_flags = AI_ADDRCONFIG;
+            h.ai_socktype = SOCK_STREAM;
+            if (getaddrinfo(host, "0", &h, &r)) return 3;
+            int fd = socket(r->ai_family, SOCK_STREAM, 0);
+            if (bind(fd, r->ai_addr, r->ai_addrlen)) return 4;
+        }
+        return 0;
+    }
+    if (m == "nothing") return 0;
+    if (m == "exit") return std::atoi(a.c_str());
+    if (m == "leave") {
+        if (fork() == 0) {
+            setsid();
+            for (;;) pause();
+        }
+        return 0;
+    }
+    if (m == "fail6") {  // breaks without IPv4 and never says why
+        addrinfo h{}, *r = nullptr;
+        h.ai_family = AF_INET;
+        h.ai_flags = AI_ADDRCONFIG;
+        int e = getaddrinfo("localhost", "1", &h, &r);
+        return e || access("/proc/net/route", R_OK) || std::system("grep -q 00000000 /proc/net/route") ? 5 : 0;
+    }
+    return 64;
+}
