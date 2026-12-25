@@ -10,9 +10,22 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Build rsSixOnly
+    - name: Get rsSixOnly
       shell: bash
+      env:
+        REF: ${{ github.action_ref }}
+      # A release is downloaded and checked against release.sha256. Everything
+      # else, and a failed download, is compiled.
       run: |
+        mkdir -p "$RUNNER_TEMP/rssixonly"
+        cd "$RUNNER_TEMP/rssixonly"
+        file="rssixonly-linux-$(uname -m)"
+        if [[ "$REF" == v* ]] &&
+          curl -fsSL --retry 2 -o "$file" "https://github.com/Revengesuzuki/rsSixOnly/releases/download/$REF/$file" &&
+          grep " $file\$" "$GITHUB_ACTION_PATH/release.sha256" | sha256sum -c -; then
+          install -m 755 "$file" rssixonly
+          exit 0
+        fi
         cmake -S "$GITHUB_ACTION_PATH" -B "$RUNNER_TEMP/rssixonly" -DBUILD_TESTING=OFF > /dev/null
         cmake --build "$RUNNER_TEMP/rssixonly" -j "$(nproc)" --target rssixonly
     - name: Check

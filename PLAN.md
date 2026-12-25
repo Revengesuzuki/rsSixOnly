@@ -12,6 +12,12 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 - **The kernel is the witness.** Network calls are read through seccomp notifications, so programs that bypass the C library are covered too. No call is changed or blocked, except that `io_uring` is reported as unavailable.
 - **Trying IPv4 as well is fine.** A connection counts only if the program did not try IPv6 for the same name. UDP `connect` calls that resolvers make to sort addresses do not count.
 - **It says "IPv4 dependency", not "bug".** Some are documented defaults.
+- **A port counts if it is the same in both runs.** A port that changes belongs to a test server, a check at startup or a UDP client.
+- **Connecting a UDP socket is not traffic.** It counts if a packet arrived in one of the runs. Programs connect UDP sockets to find their own address.
+- **Fixed addresses of both kinds are fine.** If a program uses a fixed IPv4 address and a fixed IPv6 address for the same port, it has a choice.
+- **`--host-port` copies the machine.** The port appears on 127.0.0.1 and ::1 only where the machine itself answers, so a client falls back the way it would outside.
+- **UDP is not passed on.** In the measurements below no dependency was missed because of it.
+- **The action compiles from `main` and downloads from a version tag.** The download is checked against `release.sha256`, and a failed check falls back to compiling.
 - **No answer is an answer.** If nothing left the machine, or part of the run could not be watched, the exit code is 2.
 
 ## What gets reported
@@ -36,16 +42,23 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 
 ## State on 25 December 2026
 
-Working: both runs, the relay for TCP and DNS, all five findings, the action, unit and end-to-end tests. The end-to-end tests pass as root and as a normal user on Linux 6.8. On a GitHub runner without IPv6 of its own, a client reached a public site through the relay.
+Working: both runs, the relay for TCP and DNS, all five findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on Linux 6.8 as root and as a normal user, on x86-64 and on an emulated arm64 machine, with the dynamic and the static program.
+
+False alarms were measured against a second answer that does not come from this program: the same command in a plain IPv6-only network namespace, where a server logs who arrives and `ss` lists the open ports.
+
+| What | How many | Result |
+|---|---|---|
+| Client programs and libraries | 102 | no false alarm. 4 UDP clients were not seen |
+| Servers with their usual settings | 88 | false alarms from a UDP socket used to find the own address (2), IPv4 root servers next to IPv6 ones (1), a check at startup (1) |
+| Test suites | 22 | false alarms from random UDP ports, random TCP ports, addresses that cannot be bound, class E addresses (4 suites). 1 suite needed `--host-port` |
+
+All of these are fixed and have a test. So are the UDP clients, which used a connected socket, and one server that was missed because it opens no port at all without IPv4. A second pass with the fixed program over all clients and the lighter half of the servers agreed, except where a command closed its port before `ss` looked. A few servers were too slow for the emulated machine or were set up wrong, so they say nothing.
 
 Next, in this order:
 
-1. Reach services on the host's 127.0.0.1, for example a database that CI starts (`--host-port PORT`).
-2. A machine-readable report (`--json FILE`) and a summary on the workflow page.
-3. Measure false alarms on at least 20 projects. Run each program itself as well as its tests.
-4. Pass UDP on, if the measurements show that it is missed.
-5. arm64: build and run the tests once.
-6. Releases with a static binary, so the action does not have to compile.
+1. Try the program on a machine with real IPv6, so that the relay is checked against servers that answer over IPv6.
+2. Try the release download in the action. That is possible only when the repository is public.
+3. From 21 January on, audit and fix only.
 
 Known gaps:
 

@@ -21,17 +21,17 @@ rssixonly: 1 IPv4 dependency
 
 It works on whatever the command starts, in any language, including Go programs that bypass the C library. Nothing has to be rebuilt.
 
-> First version, still in development. Linux only: x86-64 is tested, arm64 is written but untested. It does not run on Windows or macOS.
+> First version, still in development. Linux only, on x86-64 and arm64. The arm64 build has passed the tests in an emulator, not yet on real hardware. It does not run on Windows or macOS.
 
 ## Findings
 
 - **IPv4 address used directly.** The program connected to an address that no DNS answer contained.
 - **IPv6 address never looked up.** It asked DNS for the A record only.
 - **IPv6 address known but not tried.** DNS returned both, and only IPv4 was used.
-- **Listens on IPv4 only.** A port was open on IPv4 and nothing answered on the same port over IPv6.
+- **Listens on IPv4 only.** A port was open on IPv4 and nothing listened on the same port over IPv6. A port that differs between the two runs gets a note instead.
 - **Destination has no IPv6 address.** Not your code, but the connection still dies. `--ignore NAME` hides it.
 
-A program that tries IPv6 and also IPv4 is not reported. Neither is anything on 127.0.0.1. A finding is a dependency, which is not always a mistake: some libraries document IPv4 as their default.
+A program that tries IPv6 and also IPv4 is not reported. A UDP socket that is connected but never used is not reported either, because programs do that to find their own address. Nothing on 127.0.0.1 is reported. A finding is a dependency, which is not always a mistake: some libraries document IPv4 as their default.
 
 ## Exit codes
 
@@ -48,6 +48,16 @@ rssixonly --for 10 -- ./server --port 8080
 ```
 
 `--for` stops the command after that many seconds. `rssixonly --help` lists the other options.
+
+## Services on your own machine
+
+The command has a 127.0.0.1 of its own, so it does not see the database that runs on yours. Name the port to let it through:
+
+```sh
+rssixonly --host-port 5432 -- ./run-tests.sh
+```
+
+The port appears on 127.0.0.1, on ::1 or on both, wherever your machine answers. Only TCP is passed on.
 
 ## Build
 
@@ -70,7 +80,28 @@ Creating a network needs either unprivileged user namespaces or root. If the pro
     options: --ignore github.com
 ```
 
-The step fails on exit codes 1 and 2.
+The step fails on exit codes 1 and 2. Findings appear as warnings and in a table on the summary page of the workflow run.
+
+## JSON
+
+`--json FILE` writes the result to a file as well. It is also written when the check could not run.
+
+```json
+{
+  "version": "0.1.0",
+  "exit_code": 1,
+  "result": "dependency",
+  "findings": [
+    {"kind": "ipv6-never-looked-up", "target": "api.example.com:443", "protocol": "tcp", "program": "python3.13 client.py", "count": 1,
+     "evidence": "Only the A record was requested. The name does have an AAAA record."}
+  ],
+  "unchecked": [],
+  "notes": [],
+  "runs": {"normal": {"exit_code": 0, "stopped": false}, "without_ipv4": {"exit_code": 1, "stopped": false}}
+}
+```
+
+The kinds are `address-used-directly`, `ipv6-never-looked-up`, `ipv6-not-tried`, `listens-on-ipv4-only` and `destination-without-ipv6`. `result` is `no-dependency`, `dependency` or `could-not-check`.
 
 ## How it works
 
@@ -80,8 +111,7 @@ DNS questions go to your own resolver. IPv6 connections are passed on to the rea
 
 ## Limits
 
-- Services on your machine's own 127.0.0.1, such as a local database, are not reachable from the command.
-- UDP packets are recorded but not passed on, so HTTP/3 and similar protocols get no answer.
+- UDP packets are recorded but not passed on, so HTTP/3 and similar protocols get no answer. The dependency is still found.
 - Names are looked up through `/etc/hosts` and DNS. mDNS and other name services are off.
 - `io_uring` is reported as unavailable. 32-bit programs are noticed but not checked.
 - Only code that runs can be checked.
