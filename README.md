@@ -19,7 +19,7 @@ IPv6 address never looked up: api.example.com:443 (tcp)
 rssixonly: 1 IPv4 dependency
 ```
 
-The command runs twice, first normally and then on a network that has only IPv6. It can be written in any language, and nothing has to be rebuilt.
+The command runs twice, first normally and then on a network that has only IPv6. It can be written in any language, and nothing has to be rebuilt. If it fails only without IPv4 and nothing shows why, it may run a third time, with an IPv4 address that leads nowhere.
 
 > Still in development. Linux only, on x86-64 and arm64. The arm64 build has passed the tests in an emulator, not yet on real hardware.
 
@@ -44,6 +44,8 @@ Give it something that reaches out or that opens a port. A server does not end b
 ```sh
 rssixonly --for 10 -- ./server --port 8080
 ```
+
+Ctrl-C also works. The first one ends the current run of the command, and pressing it twice in the same run ends everything without a result.
 
 A test suite that only talks to 127.0.0.1 ends with "could not check". IPv6-only machines have 127.0.0.1 too, so there was nothing to learn.
 
@@ -72,10 +74,11 @@ rssixonly --host-port 5432 -- ./run-tests.sh
 | IPv6 address known but not tried | DNS returned both, and only IPv4 was used. | `ipv6-not-tried` |
 | Listens on IPv4 only | Nothing listened on the same port over IPv6. | `listens-on-ipv4-only` |
 | Name server asked over IPv4 only | The program ignored the name server with an IPv6 address. | `name-server-over-ipv4-only` |
+| 127.0.0.1 used only with another IPv4 address | The program got to 127.0.0.1 again once the machine had any IPv4 address. With `AI_ADDRCONFIG`, glibc does not return 127.0.0.1 on a machine that has no other IPv4 address. | `loopback-needs-ipv4-address` |
 | Destination has no IPv6 address | Not your code, but the connection still dies. | `destination-without-ipv6` |
 | Destination refuses IPv6 | The server accepts connections over IPv4 only. Your machine needs IPv6 of its own to see this. | `destination-refuses-ipv6` |
 
-A program that tries IPv6 and also IPv4 is not reported, and neither is anything on 127.0.0.1. A finding is a dependency, which is not always a mistake: some libraries document IPv4 as their default. `--ignore NAME` hides a destination and `--ignore :PORT` a port.
+A program that tries IPv6 and also IPv4 is not reported, and neither is anything on 127.0.0.1, with the one exception in the table. A finding is a dependency, which is not always a mistake: some libraries document IPv4 as their default. `--ignore NAME` hides a destination and `--ignore :PORT` a port.
 
 `--json FILE` also writes the result to a file, with all findings. The terminal shows the first five of one kind for each program.
 

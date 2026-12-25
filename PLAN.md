@@ -8,7 +8,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 
 - **Any command, not only tests.** Most test suites talk to nothing but the machine they run on. The command can be a test suite, a script or the program itself.
 - **127.0.0.1 stays.** A real IPv6-only machine still has it. `--no-loopback4` removes it.
-- **Two runs.** The first has IPv4 and shows what the command does normally. A command that is already broken there is not blamed on IPv4.
+- **Two runs at least.** The first has IPv4 and shows what the command does normally. A command that is already broken there is not blamed on IPv4.
+- **A third run only after a failure that nothing explains.** With `AI_ADDRCONFIG`, glibc does not return 127.0.0.1 when the machine has no other IPv4 address, and no system call shows that. The third run has an IPv4 address that leads nowhere. If the command works again and uses 127.0.0.1 again, that was the reason. It takes place only if a program asked the kernel for the machine's addresses.
+- **Ctrl-C ends one run of the command.** That is how people stop a server. A second one in the same run, or any other signal that ends programs, ends everything. The command gets five seconds, and what it started is cleaned up.
 - **The kernel is the witness.** Network calls are read through seccomp notifications, so programs that bypass the C library are covered too. No call is changed or blocked, except that `io_uring` is reported as unavailable.
 - **Trying IPv4 as well is fine.** A connection counts only if the program did not try IPv6 for the same name. UDP `connect` calls that resolvers make to sort addresses do not count.
 - **It says "IPv4 dependency", not "bug".** Some are documented defaults.
@@ -39,6 +41,7 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | IPv6 address known but not tried | the AAAA answer and the IPv4 address that was used |
 | Listens on IPv4 only | the bound address, and no IPv6 listener on that port |
 | Name server asked over IPv4 only | questions to the IPv4 name server and none to the IPv6 one |
+| 127.0.0.1 used only with another IPv4 address | used in the normal run and the third one, not in the second |
 | Destination refuses IPv6 | the server refused IPv6 and accepted IPv4 |
 | Destination has no IPv6 address | the name has an A record and no AAAA record |
 
@@ -53,9 +56,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 26 December 2026, version 0.3.0
+## State on 26 December 2026, version 0.4.0
 
-Working: both runs, the relay for TCP and DNS, all seven findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on Linux 6.8 as root and as a normal user, on x86-64 and on an emulated arm64 machine, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
+Working: both runs, the relay for TCP and DNS, all eight findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on Linux 6.8 as root and as a normal user, on x86-64 and on an emulated arm64 machine, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
 ### Not tried: a machine with IPv6 internet access
 
@@ -105,6 +108,23 @@ The numbers show what the round found before its fixes. The third round started 
 
 The report now says which of these it was. None of them hides a dependency: the same suites did no worse in a plain IPv6-only network.
 
+### Error paths, tried for 0.4.0
+
+The version before was run against broken name servers, many connections and signals. These problems came up, and all of them are fixed and have a test unless it says otherwise:
+
+- Ctrl-C did nothing, because the command inherited the setting to ignore it.
+- After SIGTERM or SIGKILL, processes that the command had started went on running. SIGTERM also left temporary files and no JSON report. After SIGKILL one temporary directory still stays behind. What stays behind was checked by hand.
+- 600 connections at the same time ran into the limit of open files, and some of them were cut.
+- Two DNS answers that arrived in one piece over TCP counted as one. That gave a wrong finding.
+- A shortened DNS answer and SERVFAIL were both reported as "has no AAAA record".
+- A command that ended by itself with IPv4 and had to be stopped without it could pass as fine.
+- A program killed in the middle of a call, or a call with a number that is no socket, turned the answer into "could not check".
+- With a silent name server the report could take minutes after the last run. Now it stops asking after 20 seconds. This was checked by hand.
+
+The DNS parser took three million damaged packets with the address and undefined behaviour sanitizers on, and the end-to-end tests passed with them too.
+
+40 commands that connect to a server on 127.0.0.1 were compared with a plain IPv6-only network. 8 of them did not work in this setup even with IPv4. Of the other 32, 5 fail without IPv4, and rsSixOnly named the same 5.
+
 Next, in this order:
 
 1. Try the program on a machine with IPv6 internet access when one is at hand.
@@ -113,7 +133,8 @@ Next, in this order:
 
 Known gaps:
 
-- A program that connects to a literal 127.0.0.1 through `getaddrinfo` with `AI_ADDRCONFIG` fails without IPv4. The report then says that the failure is not explained.
+- 127.0.0.1 through `AI_ADDRCONFIG` is reported only if the command fails because of it.
+- If the first thread of a program has ended and the others go on, their sockets cannot be inspected. The answer is then "could not check".
 - Ping and other packets without TCP or UDP get a note, unless the command fails without them.
 - A test suite with a flaky test can look as if it failed because of IPv4. The answer is then "could not check".
 
@@ -131,7 +152,7 @@ A user-mode Linux kernel (`make ARCH=um`) also works and runs large programs sev
 4. Write their SHA-256 sums to `release.sha256` and commit it.
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 
-v0.1.0, v0.2.0 and v0.3.0 were made this way on 25 and 26 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
+v0.1.0 to v0.4.0 were made this way on 25 and 26 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
 
 ## Schedule
 
