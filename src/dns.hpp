@@ -15,6 +15,7 @@ inline constexpr uint16_t kA = 1, kAaaa = 28;
 struct Message {
     uint16_t id = 0;
     bool response = false;
+    bool cut = false;             // too long for UDP, the rest needs TCP
     int rcode = 0;
     std::string name;             // lower case, no trailing dot
     uint16_t type = 0;

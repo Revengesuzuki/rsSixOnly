@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -23,7 +24,8 @@ using namespace six;
 constexpr const char* kUsage = R"(usage: rssixonly [options] -- command [args...]
 
 Runs the command twice, first normally and then with no IPv4 network, and
-reports which of its connections depend on IPv4.
+reports which of its connections depend on IPv4. After a failure that nothing
+explains, it runs a third time with an IPv4 address that leads nowhere.
 
 options:
   --once               skip the normal run
@@ -251,18 +253,30 @@ int real(int argc, char** argv, Output& out) {
     for (uint16_t port : hostPorts)
         for (auto& a : hostListeners(port)) o.sandbox.hostPorts.push_back(a);
 
-    signal(SIGINT, SIG_IGN);  // the command gets it, and the report still comes out
+    for (int sig : {SIGINT, SIGTERM, SIGHUP, SIGQUIT}) {
+        struct sigaction a{};
+        a.sa_handler = onSignal;
+        a.sa_flags = SA_RESTART;
+        struct sigaction was;
+        // The command inherits what is ignored, so that has to stay as it was.
+        if (sigaction(sig, nullptr, &was) == 0 && was.sa_handler != SIG_IGN) sigaction(sig, &a, nullptr);
+    }
     signal(SIGPIPE, SIG_IGN);
 
     Files files;
     o.sandbox.resolvConf = files.resolv();
     o.sandbox.nsswitch = files.nss();
-    std::optional<Run> normal;
+    auto run = [&] {
+        Run r = runCommand(o);
+        if (interrupted()) throw std::runtime_error("could not check: interrupted");
+        return r;
+    };
+    std::optional<Run> normal, spare;
     if (!once) {
         std::cerr << "rssixonly: normal run\n";
         o.sandbox.ipv4 = true;
         o.sandbox.hosts = files.hosts(true, true);
-        normal = runCommand(o);
+        normal = run();
         if (normal->exitCode != 0 && !normal->stopped)
             std::cerr << "rssixonly: the command already fails in the normal run (exit " << normal->exitCode << ")\n";
     }
@@ -270,18 +284,27 @@ int real(int argc, char** argv, Output& out) {
     o.sandbox.ipv4 = false;
     o.sandbox.hosts = files.hosts(false, loopback4);
     o.sandbox.loopback4 = loopback4;
-    Run six = runCommand(o);
+    Run six = run();
 
     ctx.hostsFile = hostsFile();
     ctx.own = ownAddresses();
     const Run* n = normal ? &*normal : nullptr;
+    // A resolver that stays silent must not hold up the report for minutes.
+    auto patience = std::chrono::steady_clock::now() + std::chrono::seconds(20);
     for (auto& name : namesToCheck(n, six)) {
+        if (std::chrono::steady_clock::now() > patience) break;
         Known k;
         if (auto a = dns::ask(o.resolvers[0], name, dns::kA)) k.hasA = !a->empty();
         if (auto a = dns::ask(o.resolvers[0], name, dns::kAaaa)) k.hasAaaa = !a->empty();
         ctx.known[name] = k;
     }
     Verdict v = judge(n, six, ctx);
+    if (v.unexplained && !six.askedOwn.empty()) {
+        std::cerr << "rssixonly: the same with an IPv4 address that leads nowhere\n";
+        o.sandbox.spare4 = true;
+        spare = run();
+        v = judge(n, six, ctx, &*spare);
+    }
     std::fflush(stdout);
     print(std::cerr, v);
     out.write(v, n, &six);

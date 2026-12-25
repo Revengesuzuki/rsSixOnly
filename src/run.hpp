@@ -18,4 +18,9 @@ struct RunOptions {
 
 Run runCommand(const RunOptions& o);
 
+// For the signals that end programs. The first Ctrl-C ends one run of the
+// command, a second one or any other signal ends everything.
+void onSignal(int sig);
+bool interrupted();
+
 }  // namespace six

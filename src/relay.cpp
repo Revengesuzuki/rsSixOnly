@@ -64,9 +64,10 @@ Fd dial(const Addr& to, int type) {
 
 struct Relay::Question {
     Fd up;
-    int back;
+    int back;  // where the question came in
     sockaddr_storage peer;
-    socklen_t peerLen;
+    socklen_t peerLen = sizeof peer;
+    std::vector<uint8_t> packet;
     std::chrono::steady_clock::time_point asked = std::chrono::steady_clock::now();
 };
 
@@ -124,7 +125,7 @@ void Relay::openDns(const Addr& at) {
 void Relay::answerDns(int fd, const Addr& at) {
     uint8_t b[65535];
     auto q = std::make_shared<Question>();
-    q->peerLen = sizeof q->peer;
+    q->back = fd;
     ssize_t n = recvfrom(fd, b, sizeof b, 0, reinterpret_cast<sockaddr*>(&q->peer), &q->peerLen);
     if (n <= 0) return;
     run_.udpArrived.insert(at);
@@ -142,8 +143,8 @@ void Relay::answerDns(int fd, const Addr& at) {
     static size_t turn = 0;
     for (size_t i = 0; i < o_.resolvers.size() && !q->up; ++i) q->up = dial(o_.resolvers[(turn + i) % o_.resolvers.size()], SOCK_DGRAM);
     if (o_.resolvers.size() > 1 && questions_.size() > 4) ++turn;
-    if (!q->up || send(q->up.get(), b, size_t(n), 0) < 0) return;
-    q->back = fd;
+    q->packet.assign(b, b + n);
+    if (!q->up || send(q->up.get(), b, size_t(n), 0) < 0) return failDns(*q);
     questions_.push_back(q);
     loop_.watch(q->up.get(), EPOLLIN, [this, w = std::weak_ptr(q)](uint32_t) {
         auto q = w.lock();
@@ -153,10 +154,22 @@ void Relay::answerDns(int fd, const Addr& at) {
         if (n > 0) {
             learn({r, size_t(n)});
             sendto(q->back, r, size_t(n), 0, reinterpret_cast<sockaddr*>(&q->peer), q->peerLen);
+        } else {
+            failDns(*q);
         }
         loop_.drop(q->up.get());
         questions_.remove(q);
     });
+}
+
+// The machine's own resolver cannot be reached. Saying so spares the program the
+// wait for an answer.
+void Relay::failDns(const Question& q) {
+    auto r = q.packet;
+    if (r.size() < 12) return;
+    r[2] |= 0x80;
+    r[3] = uint8_t((r[3] & 0xf0) | 2);  // SERVFAIL
+    sendto(q.back, r.data(), r.size(), 0, reinterpret_cast<const sockaddr*>(&q.peer), q.peerLen);
 }
 
 // Gets ready for a connection that is about to be made.
@@ -226,7 +239,7 @@ void Relay::accept(int listener, const Addr& to) {
             auto p = w.lock();
             if (!p) return;
             if ((e & EPOLLERR) || ((e & EPOLLHUP) && !p->connected)) return finish(p, true);
-            pump(p, 0);
+            pump(p);
         });
         dialNext(p);
     }
@@ -267,7 +280,7 @@ void Relay::dialNext(const std::shared_ptr<Pipe>& p) {
             p->connected = true;
             if (p->refused6 && !p->dialed.v6) run_.refused6.insert(p->to);
         }
-        pump(p, 1);
+        pump(p);
     });
 }
 
@@ -279,7 +292,7 @@ void Relay::tick() {
     for (auto& p : silent) dialNext(p);
 }
 
-void Relay::pump(const std::shared_ptr<Pipe>& p, int) {
+void Relay::pump(const std::shared_ptr<Pipe>& p) {
     if (!p->connected) return refresh(p);
     for (int i = 0; i < 2; ++i) {
         char b[65536];
@@ -287,11 +300,16 @@ void Relay::pump(const std::shared_ptr<Pipe>& p, int) {
             ssize_t n = recv(p->fd[i].get(), b, sizeof b, 0);
             if (n > 0) {
                 p->buf[i].append(b, size_t(n));
-                if (i == 1 && p->to.port == 53 && p->tap.size() < 65537) {
+                if (i == 1 && p->to.port == 53) {
                     p->tap.append(b, size_t(n));
-                    auto* t = reinterpret_cast<const uint8_t*>(p->tap.data());
-                    size_t want = p->tap.size() >= 2 ? size_t(t[0] << 8 | t[1]) + 2 : 0;
-                    if (want && p->tap.size() >= want) learn({t + 2, want - 2}), p->tap.erase(0, want);
+                    // One piece can hold several answers.
+                    while (p->tap.size() >= 2) {
+                        auto* t = reinterpret_cast<const uint8_t*>(p->tap.data());
+                        size_t want = size_t(t[0] << 8 | t[1]) + 2;
+                        if (p->tap.size() < want) break;
+                        learn({t + 2, want - 2});
+                        p->tap.erase(0, want);
+                    }
                 }
             } else if (n == 0) {
                 p->eof[i] = true;

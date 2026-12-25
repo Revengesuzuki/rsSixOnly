@@ -3,9 +3,11 @@
 
 #include <fcntl.h>
 #include <linux/audit.h>
+#include <linux/rtnetlink.h>
 #include <linux/seccomp.h>
 #include <netinet/in.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 
@@ -27,6 +29,14 @@ std::optional<Addr> readAddr(int pid, unsigned long long at, unsigned long long 
     size_t n = std::min<size_t>(len, sizeof ss);
     if (!at || n < 2 || !readFrom(pid, at, &ss, n)) return std::nullopt;
     return Addr::from(ss, n);
+}
+
+// getaddrinfo and getifaddrs ask the kernel for the machine's own addresses.
+bool wantsAddresses(int tid, const unsigned long long* sendto) {
+    sa_family_t family = 0;
+    nlmsghdr h{};
+    return sendto[4] && readFrom(tid, sendto[4], &family, sizeof family) && family == AF_NETLINK &&
+           readFrom(tid, sendto[1], &h, sizeof h) && h.nlmsg_type == RTM_GETADDR;
 }
 
 int threadGroup(int tid) {
@@ -82,8 +92,23 @@ std::string Observer::who(int tgid) {
     return name;
 }
 
-void Observer::record(Act act, int tgid, int sock, const Addr& given) {
+// Whether there is nothing to look at: the program was killed during the call, or
+// it passed a number that is no socket.
+bool Observer::gone(int tid, int sock) const {
+    struct stat st;
+    return ioctl(fd_, SECCOMP_IOCTL_NOTIF_ID_VALID, &call_) < 0 ||
+           lstat(("/proc/" + std::to_string(tid) + "/fd/" + std::to_string(sock)).c_str(), &st) < 0;
+}
+
+void Observer::record(Act act, int tid, int sock, const Addr& given) {
+    int tgid = threadGroup(tid);
     Fd fd = borrow(tgid, sock);
+    // The threads of a program do not end all at once.
+    for (int tries = 0; !fd && tries < 5 && run_.blind.empty(); ++tries) {
+        if (gone(tid, sock)) return;
+        usleep(2000);
+        fd = borrow(tgid, sock);
+    }
     if (!fd) {
         run_.blind.insert("Some sockets could not be inspected, so part of the run was not checked.");
         return;
@@ -124,13 +149,16 @@ void Observer::look(int tid, int nr, const unsigned long long* arg, unsigned arc
     }
     nr &= ~0x40000000;
     auto on = [&](Act act, const std::optional<Addr>& a) {
-        if (a) record(act, threadGroup(tid), int(arg[0]), *a);
+        if (a) record(act, tid, int(arg[0]), *a);
     };
     switch (nr) {
         case SYS_connect: on(Act::Connect, readAddr(tid, arg[1], arg[2])); break;
         case SYS_bind: on(Act::Bind, readAddr(tid, arg[1], arg[2])); break;
-        case SYS_listen: record(Act::Listen, threadGroup(tid), int(arg[0]), {}); break;
-        case SYS_sendto: on(Act::Send, readAddr(tid, arg[4], arg[5])); break;
+        case SYS_listen: record(Act::Listen, tid, int(arg[0]), {}); break;
+        case SYS_sendto:
+            if (wantsAddresses(tid, arg)) run_.askedOwn.insert(who(threadGroup(tid)));
+            on(Act::Send, readAddr(tid, arg[4], arg[5]));
+            break;
         case SYS_sendmsg:
         case SYS_sendmmsg: {
             unsigned long long count = nr == SYS_sendmsg ? 1 : std::min<unsigned long long>(arg[2], 64);
@@ -148,6 +176,7 @@ void Observer::look(int tid, int nr, const unsigned long long* arg, unsigned arc
 bool Observer::step() {
     seccomp_notif q{};
     if (ioctl(fd_, SECCOMP_IOCTL_NOTIF_RECV, &q) < 0) return errno == EINTR || errno == ENOENT || errno == EAGAIN;
+    call_ = q.id;
     look(int(q.pid), q.data.nr, reinterpret_cast<const unsigned long long*>(q.data.args), q.data.arch);
     seccomp_notif_resp r{};
     r.id = q.id;

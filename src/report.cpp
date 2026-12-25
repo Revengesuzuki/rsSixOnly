@@ -17,6 +17,7 @@ const char* id(Kind k) {
         case Kind::NoIpv6Address: return "destination-without-ipv6";
         case Kind::Refused: return "destination-refuses-ipv6";
         case Kind::NameServer: return "name-server-over-ipv4-only";
+        case Kind::Loopback: return "loopback-needs-ipv4-address";
     }
     return "";
 }

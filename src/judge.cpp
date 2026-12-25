@@ -68,6 +68,7 @@ struct Judge {
     Verdict v;
     std::set<std::string> notes;
     std::set<Addr> quietUdp;  // connected to, but never sent to
+    std::set<std::string> unchecked;
 
     bool ignored(const std::string& host, uint16_t port) const {
         return ctx.ignore.contains(host) || ctx.ignore.contains(":" + std::to_string(port)) ||
@@ -127,8 +128,11 @@ struct Judge {
         if (!l.aaaa.empty()) {
             add(Kind::AaaaIgnored, target, e,
                 "The name also answered " + l.aaaa.begin()->ipText() + ", and only " + e.addr.ipText() + " was tried." + tail, n);
+        } else if (l.askedAaaa && k.hasAaaa.value_or(false)) {
+            unchecked.insert(name + " has an AAAA record, but the answer with it did not reach the program.");
         } else if (l.askedAaaa || (k.hasAaaa && !*k.hasAaaa)) {
-            add(Kind::NoIpv6Address, target, e, "The name resolves to " + e.addr.ipText() + " and has no AAAA record." + tail, n);
+            add(Kind::NoIpv6Address, target, e, "The name resolves to " + e.addr.ipText() +
+                (k.hasAaaa ? " and has no AAAA record." : ", and the DNS server gave no usable answer about an AAAA record.") + tail, n);
         } else {
             add(Kind::NoAaaaQuery, target, e,
                 std::string("Only the A record was requested. ") +
@@ -208,6 +212,29 @@ struct Judge {
                 notes.insert(e.who + " listened on IPv4 only, on a port that is different in each run. Not counted.");
         }
     }
+
+    // Without another IPv4 address, getaddrinfo with AI_ADDRCONFIG refuses
+    // 127.0.0.1 as well. No call shows that, so this looks for programs that
+    // asked for the machine's addresses and used 127.0.0.1 only when it had one.
+    void loopback(const Run& normal, const Run& r, const Run& spare) {
+        auto uses = [](const Run& run, const Event& e, bool samePort) {
+            return std::ranges::any_of(run.events, [&](auto& p) {
+                auto& o = p.first;
+                return o.act == e.act && o.proto == e.proto && o.who == e.who && !o.addr.v6 && o.addr.scope() == Scope::Loopback &&
+                       (!samePort || o.addr == e.addr);
+            });
+        };
+        for (auto& [e, n] : normal.events) {
+            if (e.proto == Proto::Udp && e.act == Act::Connect) continue;  // resolvers do that to sort addresses
+            if (e.addr.v6 || e.addr.scope() != Scope::Loopback || !r.askedOwn.contains(e.who) || ignored(e.addr.ipText(), e.addr.port)) continue;
+            bool fixed = uses(spare, e, true) && !uses(r, e, true);
+            if (fixed || (uses(spare, e, false) && !uses(r, e, false)))
+                add(Kind::Loopback, fixed && e.addr.port ? e.addr.text() : e.addr.ipText(), e,
+                    "The command works once this machine has any IPv4 address, even one that leads nowhere. "
+                    "getaddrinfo with AI_ADDRCONFIG does not return 127.0.0.1 without one.", n);
+        }
+    }
+
     static bool server(const Event& e) {
         return (e.act == Act::Listen || e.act == Act::UdpBind) && e.addr.reachable();
     }
@@ -229,6 +256,7 @@ const char* title(Kind k) {
         case Kind::Refused: return "Destination refuses IPv6";
         case Kind::NameServer: return "Name server asked over IPv4 only";
         case Kind::NoIpv6Address: return "Destination has no IPv6 address";
+        case Kind::Loopback: return "127.0.0.1 used only with another IPv4 address";
     }
     return "";
 }
@@ -242,8 +270,8 @@ std::set<std::string> namesToCheck(const Run* normal, const Run& sixOnly) {
     return out;
 }
 
-Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
-    Judge j{ctx, normal, {}, {}, {}};
+Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* spare) {
+    Judge j{ctx, normal, {}, {}, {}, {}};
     if (!r.started) {
         j.v.unchecked.push_back("The command could not be started.");
         return std::move(j.v);
@@ -273,13 +301,18 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
             if (!again) j.contact(*normal, e, n, true);
         }
     j.nameServers(r);
-    bool fails = normal && normal->exitCode == 0 && r.exitCode != 0 && !r.stopped;
+    // A command that had to be stopped is fine if the normal run did not end by itself either.
+    auto works = [&](const Run& run) { return run.stopped ? normal->stopped : run.exitCode == 0; };
+    bool fails = normal && works(*normal) && !works(r);
     bool unexplained = fails && j.v.findings.empty();
     const Run& full = normal ? *normal : r;
     for (auto& [e, n] : full.events) j.group(full, e, n, unexplained);
     j.otherPackets(normal, r, unexplained);
     j.listeners(r, normal, false);
     if (normal) j.listeners(*normal, &r, true);
+    bool recovers = fails && spare && works(*spare);
+    if (recovers && j.v.findings.empty()) j.loopback(*normal, r, *spare);
+    j.v.unexplained = fails && j.v.findings.empty();
 
     for (auto& [name, l] : r.lookups) {
         if (!l.aaaa.empty() || !l.a.empty()) continue;
@@ -288,7 +321,8 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
         if (!counted && it != ctx.known.end() && it->second.hasA.value_or(false) && !it->second.hasAaaa.value_or(true))
             j.notes.insert(name + " was looked up and has only an IPv4 address, but no connection to it was seen.");
     }
-    for (auto& s : r.blind) j.v.unchecked.push_back(s);
+    j.unchecked.insert(r.blind.begin(), r.blind.end());
+    j.v.unchecked.assign(j.unchecked.begin(), j.unchecked.end());
     if (j.v.findings.empty()) {
         auto network = [](const Run& run) {
             return std::ranges::any_of(run.events, [](auto& p) {
@@ -298,7 +332,7 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
         };
         if (normal && network(*normal) && !network(r)) {
             if (!fails) j.v.unchecked.push_back("Only the normal run used the network. Files that it left behind may have kept the second run from doing the same.");
-        } else if (j.v.seen6 == 0) {
+        } else if (j.v.seen6 == 0 && !fails) {
             bool any = false, beyond = false;
             for (auto* run : {normal, &r}) {
                 if (!run) continue;
@@ -311,8 +345,10 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
                                     ", so there was nothing to check.");
         }
         if (fails)
-            j.v.unchecked.push_back("The command failed (exit " + std::to_string(r.exitCode) +
-                                    ") only without IPv4, and no IPv4 use was seen that explains it. Files that the first run left behind can also cause this.");
+            j.v.unchecked.push_back((r.stopped ? std::string("The command had to be stopped") : "The command failed (exit " + std::to_string(r.exitCode) + ")") +
+                                    " only without IPv4, and no IPv4 use was seen that explains it. " +
+                                    (recovers ? "It worked again with an IPv4 address that leads nowhere, so it may look for an address of its own."
+                                              : "Files that the first run left behind can also cause this."));
         if (!normal && r.exitCode != 0 && !r.stopped)
             j.v.unchecked.push_back("The command failed (exit " + std::to_string(r.exitCode) +
                                     "). Leave out --once to see whether it also fails with IPv4.");

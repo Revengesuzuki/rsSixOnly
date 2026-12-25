@@ -2,10 +2,10 @@
 #include "dns.hpp"
 
 #include <poll.h>
-#include <unistd.h>
 
 #include <cctype>
-#include <cstring>
+
+#include "util.hpp"
 
 namespace six::dns {
 namespace {
@@ -51,6 +51,7 @@ std::optional<Message> parse(std::span<const uint8_t> p) {
     Message m;
     m.id = u16(p, 0);
     m.response = p[2] & 0x80;
+    m.cut = p[2] & 0x02;
     m.rcode = p[3] & 0x0f;
     size_t pos = 12;
     if (!readName(p, pos, &m.name) || pos + 4 > p.size()) return std::nullopt;
@@ -107,26 +108,27 @@ std::optional<std::vector<Addr>> ask(const Addr& resolver, const std::string& na
     static uint16_t id = uint16_t(getpid());
     auto q = question(++id, name, type);
     if (q.empty()) return std::nullopt;
-    int fd = socket(resolver.v6 ? AF_INET6 : AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) return std::nullopt;
+    Fd fd(socket(resolver.v6 ? AF_INET6 : AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+    if (!fd) return std::nullopt;
     sockaddr_storage ss;
     socklen_t len = resolver.to(ss);
     std::optional<std::vector<Addr>> out;
-    if (connect(fd, reinterpret_cast<sockaddr*>(&ss), len) == 0) {
+    if (connect(fd.get(), reinterpret_cast<sockaddr*>(&ss), len) == 0) {
         for (int tries = 0; tries < 2 && !out; ++tries) {
-            if (send(fd, q.data(), q.size(), 0) < 0) break;
-            pollfd pf{fd, POLLIN, 0};
+            if (send(fd.get(), q.data(), q.size(), 0) < 0) break;
+            pollfd pf{fd.get(), POLLIN, 0};
             while (!out && poll(&pf, 1, 1500) > 0) {
                 uint8_t b[4096];
-                ssize_t n = recv(fd, b, sizeof b, 0);
+                ssize_t n = recv(fd.get(), b, sizeof b, 0);
                 if (n <= 0) break;
                 auto m = parse({b, size_t(n)});
+                if (!m || !m->response || m->id != id) continue;
                 // SERVFAIL and friends say nothing about the name.
-                if (m && m->response && m->id == id && (m->rcode == 0 || m->rcode == 3)) out = m->addresses;
+                if ((m->rcode != 0 && m->rcode != 3) || (m->cut && m->addresses.empty())) return std::nullopt;
+                out = m->addresses;
             }
         }
     }
-    close(fd);
     return out;
 }
 

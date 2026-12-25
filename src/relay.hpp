@@ -43,11 +43,12 @@ private:
     struct Question;
     void openDns(const Addr& at);
     void answerDns(int fd, const Addr& at);
+    static void failDns(const Question& q);
     void accept(int listener, const Addr& to);
     std::vector<Addr> targets(const Addr& to, std::string& name);
     void dialNext(const std::shared_ptr<Pipe>& p);
     void refresh(const std::shared_ptr<Pipe>& p);
-    void pump(const std::shared_ptr<Pipe>& p, int side);
+    void pump(const std::shared_ptr<Pipe>& p);
     void finish(const std::shared_ptr<Pipe>& p, bool reset);
     void learn(std::span<const uint8_t> packet);
 

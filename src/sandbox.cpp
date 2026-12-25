@@ -244,6 +244,7 @@ Fd boundSocket(int type, const Addr& a) {
         if (write(ready, &b, 1) != 1 || read(go, &b, 1) != 1) _exit(125);  // the helper already reported
         nl::address("eth0", *Addr::parse(kApp6), 64);
         if (o.ipv4) nl::address("eth0", *Addr::parse(kApp4), 24);
+        if (o.spare4) nl::address("eth0", *Addr::parse(kApp4), 32);
         nl::up("eth0");
         nl::defaultVia("eth0", *Addr::parse(kGate6));
         if (o.ipv4) nl::defaultVia("eth0", *Addr::parse(kGate4));
@@ -304,7 +305,8 @@ void reapLeftovers() {
 [[noreturn]] void helperProcess(const Sandbox::Options& o, const Caller& caller, int ctl) {
     pid_t cmd = -1;
     try {
-        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        // No death signal here: when rsSixOnly is killed, the end of the control
+        // socket says so, and what the command started still gets cleaned up.
         prctl(PR_SET_CHILD_SUBREAPER, 1);
         if (uid_t uid = geteuid(); uid != 0) {
             gid_t gid = getegid();
@@ -367,7 +369,8 @@ void reapLeftovers() {
                 Packet q;
                 if (!recvPacket(ctl, q)) break;
                 if (q.tag == Tag::Socket) serveSocket(ctl, q);
-                if (q.tag == Tag::Signal && running) kill(cmd, q.value);
+                // Ctrl-C goes to a whole process group, here the command's own.
+                if (q.tag == Tag::Signal && running && (q.value != SIGINT || kill(-cmd, SIGINT) != 0)) kill(cmd, q.value);
             }
         }
     } catch (const SetupError& e) {
@@ -395,6 +398,11 @@ Sandbox::Sandbox(const Options& o) {
         helperProcess(o, caller, sp[1]);
     }
     theirs.reset();
+    // The relay needs two descriptors for each connection. The command keeps the
+    // usual limit, because some programs cannot handle a higher one.
+    getrlimit(RLIMIT_NOFILE, &files_);
+    rlimit most{files_.rlim_max, files_.rlim_max};
+    setrlimit(RLIMIT_NOFILE, &most);
     Packet p;
     bool got;
     while ((got = recvPacket(ctl_.get(), p, &notify_)) && (p.tag == Tag::HostPort || p.tag == Tag::Table)) {
@@ -412,7 +420,8 @@ Sandbox::~Sandbox() {
     // Closing the listener first frees calls that still wait for an answer.
     notify_.reset();
     ctl_.reset();
-    if (helper_ > 0) waitpid(helper_, nullptr, 0);
+    waitpid(helper_, nullptr, 0);
+    setrlimit(RLIMIT_NOFILE, &files_);
 }
 
 Fd Sandbox::outsideSocket(int type, const Addr& a) {

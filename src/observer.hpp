@@ -19,10 +19,12 @@ public:
 
 private:
     void look(int pid, int nr, const unsigned long long* args, unsigned arch);
-    void record(Act act, int tgid, int sock, const Addr& a);
+    void record(Act act, int tid, int sock, const Addr& a);
     std::string who(int tgid);
+    bool gone(int tid, int sock) const;
 
     int fd_;
+    unsigned long long call_ = 0;  // the kernel's number for the call at hand
     Run& run_;
     std::function<void(Proto, const Addr&)> onOutbound_;
 };

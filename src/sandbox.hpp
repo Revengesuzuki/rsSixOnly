@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <sys/resource.h>
 #include <sys/types.h>
 
 #include <string>
@@ -20,6 +21,7 @@ public:
         std::vector<std::string> command;
         bool ipv4 = false;       // normal run: IPv4 works too
         bool loopback4 = true;   // keep 127.0.0.1
+        bool spare4 = false;     // an IPv4 address that leads nowhere
         std::string resolvConf, nsswitch, hosts;  // files mounted over the system's own
         std::vector<Addr> hostPorts;  // loopback addresses to listen on for the relay
     };
@@ -48,6 +50,7 @@ private:
     std::vector<std::pair<Addr, Fd>> hostSockets_;
     SocketTables tables_;
     pid_t helper_ = -1;
+    rlimit files_{};  // the limit that the command gets
     int exit_ = -1;
     bool started_ = true;
 };

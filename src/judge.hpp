@@ -39,11 +39,12 @@ struct Run {
     std::map<std::pair<Proto, uint16_t>, Seen> open;
     std::set<Addr> udpArrived;    // destinations that really got a datagram
     std::set<Addr> refused6;      // refused the relay over IPv6, answered over IPv4
+    std::set<std::string> askedOwn;  // programs that asked the kernel for this machine's addresses
     std::set<std::string> blind;  // reasons why part of the run was not observed
     std::set<std::string> relayNotes;
     int exitCode = -1;
     bool started = true;          // false: there was no such command
-    bool stopped = false;         // ended by --for
+    bool stopped = false;         // ended by --for or Ctrl-C
 };
 
 // What the resolver says about a name, asked outside the run.
@@ -51,7 +52,7 @@ struct Known {
     std::optional<bool> hasA, hasAaaa;
 };
 
-enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address, Refused, NameServer };
+enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address, Refused, NameServer, Loopback };
 
 struct Finding {
     Kind kind;
@@ -67,6 +68,7 @@ struct Verdict {
     std::vector<std::string> notes;
     std::vector<std::string> unchecked;  // why the answer is "could not check"
     int seen6 = 0;
+    bool unexplained = false;            // fails without IPv4, and no finding says why
     int code() const { return !findings.empty() ? 1 : !unchecked.empty() ? 2 : 0; }
 };
 
@@ -77,7 +79,9 @@ struct Context {
     std::set<std::string> ignore;  // names, addresses or :port
 };
 
-Verdict judge(const Run* normal, const Run& sixOnly, const Context& ctx);
+// spare is a run without IPv4 on a machine that still has an IPv4 address, which
+// leads nowhere. It is only worth making after an unexplained failure.
+Verdict judge(const Run* normal, const Run& sixOnly, const Context& ctx, const Run* spare = nullptr);
 std::set<std::string> namesToCheck(const Run* normal, const Run& sixOnly);
 const char* title(Kind k);
 
