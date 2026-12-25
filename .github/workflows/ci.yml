@@ -1,0 +1,36 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", LICENSE, NOTICE]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build
+        run: |
+          cmake -S . -B build -DRSSIXONLY_WERROR=ON
+          cmake --build build -j "$(nproc)"
+      - name: Test
+        run: sudo ctest --test-dir build --output-on-failure --no-tests=error
+      - name: The action, on the real internet
+        uses: ./
+        with:
+          run: curl -sS -o /dev/null -w '%{http_code} %{remote_ip}\n' https://www.google.com/
+      - name: The action finds an IPv4-only client
+        id: four
+        continue-on-error: true
+        uses: ./
+        with:
+          run: curl -4 -sS -o /dev/null https://www.google.com/ || true
+      - name: The finding failed the step
+        if: steps.four.outcome != 'failure'
+        run: exit 1
