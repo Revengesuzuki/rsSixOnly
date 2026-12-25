@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "sandbox.hpp"
+
+#include <fcntl.h>
+#include <grp.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pwd.h>
+#include <sched.h>
+#include <signal.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/signalfd.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+
+#include "netlink.hpp"
+
+namespace six {
+namespace {
+
+enum class Tag : int { Socket, Signal, Notify, Reply, Exit, Failed };
+
+struct Packet {
+    Tag tag{};
+    int value = 0;  // socket type, signal, errno or exit code
+    Addr addr{};
+    char text[200] = {};
+};
+
+bool sendPacket(int s, const Packet& p, int fd = -1) {
+    iovec io{const_cast<Packet*>(&p), sizeof p};
+    alignas(cmsghdr) char c[CMSG_SPACE(sizeof(int))] = {};
+    msghdr m{};
+    m.msg_iov = &io;
+    m.msg_iovlen = 1;
+    if (fd >= 0) {
+        m.msg_control = c;
+        m.msg_controllen = sizeof c;
+        auto* h = CMSG_FIRSTHDR(&m);
+        h->cmsg_level = SOL_SOCKET;
+        h->cmsg_type = SCM_RIGHTS;
+        h->cmsg_len = CMSG_LEN(sizeof fd);
+        std::memcpy(CMSG_DATA(h), &fd, sizeof fd);
+    }
+    return sendmsg(s, &m, MSG_NOSIGNAL) == ssize_t(sizeof p);
+}
+
+bool recvPacket(int s, Packet& p, Fd* fd = nullptr) {
+    iovec io{&p, sizeof p};
+    alignas(cmsghdr) char c[CMSG_SPACE(sizeof(int))] = {};
+    msghdr m{};
+    m.msg_iov = &io;
+    m.msg_iovlen = 1;
+    m.msg_control = c;
+    m.msg_controllen = sizeof c;
+    ssize_t n;
+    do n = recvmsg(s, &m, MSG_CMSG_CLOEXEC);
+    while (n < 0 && errno == EINTR);
+    if (n != ssize_t(sizeof p)) return false;
+    if (auto* h = CMSG_FIRSTHDR(&m); h && h->cmsg_type == SCM_RIGHTS) {
+        int got;
+        std::memcpy(&got, CMSG_DATA(h), sizeof got);
+        Fd f(got);
+        if (fd) *fd = std::move(f);
+    }
+    return true;
+}
+
+void put(const std::string& path, const std::string& text) {
+    Fd f(open(path.c_str(), O_WRONLY | O_CLOEXEC));
+    if (!f || write(f.get(), text.data(), text.size()) != ssize_t(text.size())) failErrno("writing " + path);
+}
+
+#if defined(__x86_64__)
+constexpr unsigned kArch = AUDIT_ARCH_X86_64;
+#elif defined(__aarch64__)
+constexpr unsigned kArch = AUDIT_ARCH_AARCH64;
+#else
+#error "rsSixOnly supports x86-64 and arm64 Linux"
+#endif
+
+int installFilter() {
+    std::vector<sock_filter> f;
+    auto stmt = [&](unsigned code, unsigned k) { f.push_back(BPF_STMT(uint16_t(code), k)); };
+    auto when = [&](unsigned nr, unsigned action) {
+        f.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 1));
+        stmt(BPF_RET | BPF_K, action);
+    };
+    stmt(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, arch));
+    f.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kArch, 0, 0));
+    size_t jump = f.size() - 1;
+    stmt(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr));
+    for (unsigned nr : {SYS_connect, SYS_bind, SYS_listen, SYS_sendto, SYS_sendmsg, SYS_sendmmsg})
+        when(nr, SECCOMP_RET_USER_NOTIF);
+    // io_uring would hide network calls. Programs fall back when it is missing.
+    when(SYS_io_uring_setup, SECCOMP_RET_ERRNO | ENOSYS);
+#if defined(__x86_64__)
+    // x32 calls carry a flag bit in the number.
+    for (unsigned nr : {SYS_connect, SYS_bind, SYS_listen, SYS_sendto}) when(nr | 0x40000000u, SECCOMP_RET_USER_NOTIF);
+#endif
+    stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    f[jump].jf = uint8_t(f.size() - jump - 1);
+    // 32-bit programs: only notice that they use the network.
+    stmt(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr));
+#if defined(__x86_64__)
+    for (unsigned nr : {102u, 359u}) when(nr, SECCOMP_RET_USER_NOTIF);  // socketcall, socket
+#else
+    when(281u, SECCOMP_RET_USER_NOTIF);  // socket
+#endif
+    stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    sock_fprog p{uint16_t(f.size()), f.data()};
+    return int(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER, &p));
+}
+
+// sendmsg is filtered as soon as the filter is in place, so a second process
+// that shares our descriptors, but not the filter, sends the listener out.
+void installAndSendFilter(int ctl) {
+    int p[2];
+    if (pipe2(p, O_CLOEXEC) < 0) failErrno("pipe");
+    pid_t mate = pid_t(syscall(SYS_clone, CLONE_FILES | SIGCHLD, nullptr, nullptr, nullptr, nullptr));
+    if (mate < 0) failErrno("clone");
+    if (mate == 0) {
+        int fd = -1;
+        bool ok = read(p[0], &fd, sizeof fd) == sizeof fd && fd >= 0 && sendPacket(ctl, {Tag::Notify, 0, {}, {}}, fd);
+        _exit(ok ? 0 : 1);
+    }
+    int fd = installFilter();
+    int err = errno;
+    if (write(p[1], &fd, sizeof fd) != sizeof fd) fd = -1;
+    int st = 0;
+    waitpid(mate, &st, 0);
+    close(p[0]);
+    close(p[1]);
+    if (fd < 0 || st != 0) {
+        errno = err;
+        failErrno("installing the seccomp filter (Linux 5.5 or newer is needed)");
+    }
+    close(fd);
+}
+
+// Under sudo the command still runs as the person who typed it.
+void dropToCaller() {
+    if (geteuid() != 0) return;
+    const char *u = getenv("SUDO_UID"), *g = getenv("SUDO_GID");
+    if (!u || !g) return;
+    uid_t uid = uid_t(std::strtoul(u, nullptr, 10));
+    gid_t gid = gid_t(std::strtoul(g, nullptr, 10));
+    if (uid == 0) return;
+    passwd* pw = getpwuid(uid);
+    if (pw ? initgroups(pw->pw_name, gid) : setgroups(1, &gid)) failErrno("initgroups");
+    if (setresgid(gid, gid, gid) || setresuid(uid, uid, uid)) failErrno("setresuid");
+    if (pw) {
+        setenv("HOME", pw->pw_dir, 1);
+        setenv("USER", pw->pw_name, 1);
+        setenv("LOGNAME", pw->pw_name, 1);
+    }
+}
+
+void quietLink() {
+    // Without this the link-local address stays unusable for a second.
+    put("/proc/sys/net/ipv6/conf/default/accept_dad", "0");
+    put("/proc/sys/net/ipv6/conf/default/dad_transmits", "0");
+}
+
+void overlay(const std::string& from, const char* onto) {
+    if (from.empty()) return;
+    char real[4096];
+    if (!realpath(onto, real)) throw SetupError(std::string(onto) + " does not exist");
+    if (mount(from.c_str(), real, nullptr, MS_BIND, nullptr) < 0) failErrno(std::string("mounting over ") + onto);
+}
+
+[[noreturn]] void commandProcess(const Sandbox::Options& o, int ctl, int ready, int go) {
+    try {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (unshare(CLONE_NEWNET | CLONE_NEWNS) < 0) failErrno("creating a network namespace");
+        if (mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) < 0) failErrno("making mounts private");
+        if (access("/proc/sys/net/ipv6/conf", F_OK) != 0) throw SetupError("this kernel has IPv6 turned off");
+        quietLink();
+        nl::up("lo");
+        char b = 1;
+        if (write(ready, &b, 1) != 1 || read(go, &b, 1) != 1) _exit(125);  // the helper already reported
+        nl::address("eth0", *Addr::parse(kApp6), 64);
+        if (o.ipv4) nl::address("eth0", *Addr::parse(kApp4), 24);
+        nl::up("eth0");
+        nl::defaultVia("eth0", *Addr::parse(kGate6));
+        if (o.ipv4) nl::defaultVia("eth0", *Addr::parse(kGate4));
+        if (!o.loopback4) nl::removeLoopback4();
+        overlay(o.resolvConf, "/etc/resolv.conf");
+        overlay(o.nsswitch, "/etc/nsswitch.conf");
+        overlay(o.hosts, "/etc/hosts");
+        installAndSendFilter(ctl);
+        dropToCaller();
+    } catch (const SetupError& e) {
+        Packet p{Tag::Failed, 0, {}, {}};
+        std::snprintf(p.text, sizeof p.text, "%s", e.what());
+        sendPacket(ctl, p);
+        _exit(125);
+    }
+    prctl(PR_SET_PDEATHSIG, SIGKILL);  // cleared by the change of user
+    std::vector<char*> argv;
+    for (auto& a : o.command) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    signal(SIGPIPE, SIG_DFL);
+    execvp(argv[0], argv.data());
+    std::fprintf(stderr, "rssixonly: cannot run %s: %s\n", argv[0], std::strerror(errno));
+    _exit(errno == ENOENT ? 127 : 126);
+}
+
+void serveSocket(int ctl, const Packet& q) {
+    Packet r{Tag::Reply, 0, {}, {}};
+    Fd s(socket(q.addr.v6 ? AF_INET6 : AF_INET, q.value | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+    int on = 1;
+    sockaddr_storage ss;
+    socklen_t len = q.addr.to(ss);
+    if (s) {
+        if (q.addr.v6) {
+            setsockopt(s.get(), IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof on);
+            setsockopt(s.get(), IPPROTO_IPV6, 78 /* IPV6_FREEBIND */, &on, sizeof on);
+        } else {
+            setsockopt(s.get(), IPPROTO_IP, IP_FREEBIND, &on, sizeof on);
+        }
+        setsockopt(s.get(), SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    }
+    if (!s || bind(s.get(), reinterpret_cast<sockaddr*>(&ss), len) < 0 || (q.value == SOCK_STREAM && listen(s.get(), 512) < 0))
+        r.value = errno;
+    sendPacket(ctl, r, r.value ? -1 : s.get());
+}
+
+// Everything the command left behind is now a child of the helper.
+void reapLeftovers() {
+    for (int round = 0; round < 100; ++round) {
+        std::ifstream f("/proc/self/task/" + std::to_string(getpid()) + "/children");
+        for (pid_t p; f >> p;) kill(p, SIGKILL);
+        pid_t r;
+        while ((r = waitpid(-1, nullptr, WNOHANG)) > 0) {}
+        if (r < 0) return;
+        usleep(20000);
+    }
+}
+
+[[noreturn]] void helperProcess(const Sandbox::Options& o, int ctl) {
+    pid_t cmd = -1;
+    try {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        prctl(PR_SET_CHILD_SUBREAPER, 1);
+        if (uid_t uid = geteuid(); uid != 0) {
+            gid_t gid = getegid();
+            if (unshare(CLONE_NEWUSER) < 0) failErrno("creating a user namespace");
+            put("/proc/self/setgroups", "deny");
+            put("/proc/self/uid_map", std::to_string(uid) + " " + std::to_string(uid) + " 1");
+            put("/proc/self/gid_map", std::to_string(gid) + " " + std::to_string(gid) + " 1");
+        }
+        int ready[2], go[2];
+        if (pipe2(ready, O_CLOEXEC) < 0 || pipe2(go, O_CLOEXEC) < 0) failErrno("pipe");
+        sigset_t chld, old;
+        sigemptyset(&chld);
+        sigaddset(&chld, SIGCHLD);
+        cmd = fork();
+        if (cmd < 0) failErrno("fork");
+        if (cmd == 0) {
+            close(ready[0]);
+            close(go[1]);
+            commandProcess(o, ctl, ready[1], go[0]);
+        }
+        sigprocmask(SIG_BLOCK, &chld, &old);
+        // Ctrl-C belongs to the command. The helper stays to clean up.
+        signal(SIGINT, SIG_IGN);
+        signal(SIGQUIT, SIG_IGN);
+        close(ready[1]);
+        close(go[0]);
+        char b;
+        if (read(ready[0], &b, 1) != 1) _exit(125);  // the command process already reported
+        Fd appNs(open(("/proc/" + std::to_string(cmd) + "/ns/net").c_str(), O_RDONLY | O_CLOEXEC));
+        if (!appNs) failErrno("opening the network namespace");
+        if (unshare(CLONE_NEWNET) < 0) failErrno("creating the outside namespace");
+        // /proc/sys/net follows the reader, so no new mount is needed here.
+        quietLink();
+        nl::up("lo");
+        nl::makeVeth("out0", "eth0", appNs.get());
+        nl::address("out0", *Addr::parse(kGate6), 64);
+        if (o.ipv4) nl::address("out0", *Addr::parse(kGate4), 24);
+        nl::up("out0");
+        nl::everythingIsLocal(true);
+        if (o.ipv4) nl::everythingIsLocal(false);
+        if (write(go[1], &b, 1) != 1) _exit(125);
+
+        Fd sig(signalfd(-1, &chld, SFD_CLOEXEC | SFD_NONBLOCK));
+        bool running = true;
+        for (;;) {
+            pollfd pf[2] = {{ctl, POLLIN, 0}, {sig.get(), POLLIN, 0}};
+            if (poll(pf, 2, -1) < 0 && errno != EINTR) break;
+            if (pf[1].revents) {
+                signalfd_siginfo si;
+                while (read(sig.get(), &si, sizeof si) > 0) {}
+                int st;
+                pid_t p;
+                while ((p = waitpid(-1, &st, WNOHANG)) > 0)
+                    if (p == cmd) {
+                        running = false;
+                        sendPacket(ctl, {Tag::Exit, WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st), {}, {}});
+                    }
+            }
+            if (pf[0].revents) {
+                Packet q;
+                if (!recvPacket(ctl, q)) break;
+                if (q.tag == Tag::Socket) serveSocket(ctl, q);
+                if (q.tag == Tag::Signal && running) kill(cmd, q.value);
+            }
+        }
+    } catch (const SetupError& e) {
+        Packet p{Tag::Failed, 0, {}, {}};
+        std::snprintf(p.text, sizeof p.text, "%s", e.what());
+        sendPacket(ctl, p);
+    }
+    reapLeftovers();
+    _exit(0);
+}
+
+}  // namespace
+
+Sandbox::Sandbox(const Options& o) {
+    int sp[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sp) < 0) failErrno("socketpair");
+    ctl_.reset(sp[0]);
+    Fd theirs(sp[1]);
+    std::fflush(nullptr);
+    helper_ = fork();
+    if (helper_ < 0) failErrno("fork");
+    if (helper_ == 0) {
+        close(sp[0]);
+        helperProcess(o, sp[1]);
+    }
+    theirs.reset();
+    Packet p;
+    bool got = recvPacket(ctl_.get(), p, &notify_);
+    if (!got || p.tag != Tag::Notify || !notify_) {
+        ctl_.reset();
+        waitpid(helper_, nullptr, 0);
+        throw SetupError(got && p.tag == Tag::Failed ? p.text : "the sandbox ended early");
+    }
+}
+
+Sandbox::~Sandbox() {
+    // Closing the listener first frees calls that still wait for an answer.
+    notify_.reset();
+    ctl_.reset();
+    if (helper_ > 0) waitpid(helper_, nullptr, 0);
+}
+
+Fd Sandbox::outsideSocket(int type, const Addr& a) {
+    if (!sendPacket(ctl_.get(), {Tag::Socket, type, a, {}})) return {};
+    for (;;) {
+        Packet p;
+        Fd fd;
+        if (!recvPacket(ctl_.get(), p, &fd)) return {};
+        if (p.tag == Tag::Exit) exit_ = p.value;  // crossed with our request
+        if (p.tag == Tag::Reply) return fd;
+    }
+}
+
+bool Sandbox::readExit(int& code) {
+    if (exit_ < 0) {
+        pollfd pf{ctl_.get(), POLLIN, 0};
+        Packet p;
+        if (poll(&pf, 1, 0) <= 0) return false;
+        if (!recvPacket(ctl_.get(), p)) exit_ = 125;
+        else if (p.tag == Tag::Exit) exit_ = p.value;
+        else return false;
+    }
+    code = exit_;
+    return true;
+}
+
+void Sandbox::signalCommand(int sig) { sendPacket(ctl_.get(), {Tag::Signal, sig, {}, {}}); }
+
+}  // namespace six

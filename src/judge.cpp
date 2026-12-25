@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "judge.hpp"
+
+#include <algorithm>
+
+namespace six {
+namespace {
+
+bool outbound(const Event& e) { return e.act == Act::Connect || e.act == Act::Send; }
+
+bool outside(const Addr& a) {
+    auto s = a.scope();
+    return s == Scope::External || s == Scope::TestNet;
+}
+
+std::vector<std::string> namesOf(const Run& r, const Addr& a) {
+    std::vector<std::string> out;
+    for (auto& [name, l] : r.lookups)
+        if ((a.v6 ? l.aaaa : l.a).contains(a.host())) out.push_back(name);
+    return out;
+}
+
+// Did the program try IPv6 for this name with the same protocol? A UDP connect
+// sends nothing: resolvers use it to sort addresses, so it only counts against
+// another UDP connect.
+bool triedIpv6(const Run& r, const std::string& name, const Event& v4) {
+    auto it = r.lookups.find(name);
+    if (it == r.lookups.end()) return false;
+    for (auto& [e, n] : r.events)
+        if (outbound(e) && e.addr.v6 && e.proto == v4.proto && it->second.aaaa.contains(e.addr.host()) &&
+            (e.proto != Proto::Udp || e.act == Act::Send || v4.act == Act::Connect))
+            return true;
+    return false;
+}
+
+bool touched(const Run& r, const std::string& name) {
+    auto it = r.lookups.find(name);
+    if (it == r.lookups.end()) return false;
+    for (auto& [e, n] : r.events)
+        if (outbound(e) && (it->second.a.contains(e.addr.host()) || it->second.aaaa.contains(e.addr.host()))) return true;
+    return false;
+}
+
+struct Judge {
+    const Context& ctx;
+    Verdict v;
+    std::set<std::string> notes;
+
+    bool ignored(const std::string& host, uint16_t port) const {
+        return ctx.ignore.contains(host) || ctx.ignore.contains(":" + std::to_string(port)) ||
+               ctx.ignore.contains(host + ":" + std::to_string(port));
+    }
+
+    void add(Kind k, std::string target, const Event& e, std::string why, int n) {
+        for (auto& f : v.findings)
+            if (f.kind == k && f.target == target && f.proto == e.proto && f.who == e.who) {
+                f.count += n;
+                return;
+            }
+        v.findings.push_back({k, std::move(target), e.proto, e.who, std::move(why), n});
+    }
+
+    void contact(const Run& r, const Event& e, int n, bool fromNormal) {
+        std::string tail = fromNormal ? " Seen in the normal run; without IPv4 the program never got to this address." : "";
+        auto names = namesOf(r, e.addr);
+        if (names.empty()) {
+            if (ignored(e.addr.ipText(), e.addr.port)) return;
+            if (e.addr.scope() == Scope::TestNet) {
+                notes.insert(e.addr.text() + " is a documentation address (RFC 5737), not counted.");
+                return;
+            }
+            auto h = ctx.hostsFile.find(e.addr.host());
+            add(Kind::Literal, e.addr.text(), e,
+                (h != ctx.hostsFile.end() ? "The address comes from /etc/hosts (" + h->second + ")."
+                                          : "No DNS answer in this run contained this address.") + tail, n);
+            return;
+        }
+        for (auto& name : names)
+            if (ignored(name, e.addr.port) || triedIpv6(r, name, e)) return;
+        auto& name = names.front();
+        auto& l = r.lookups.at(name);
+        std::string target = name + ":" + std::to_string(e.addr.port);
+        Known k;
+        if (auto it = ctx.known.find(name); it != ctx.known.end()) k = it->second;
+        if (!l.aaaa.empty()) {
+            add(Kind::AaaaIgnored, target, e,
+                "The name also answered " + l.aaaa.begin()->ipText() + ", and only " + e.addr.ipText() + " was tried." + tail, n);
+        } else if (l.askedAaaa || (k.hasAaaa && !*k.hasAaaa)) {
+            add(Kind::NoIpv6Address, target, e, "The name resolves to " + e.addr.ipText() + " and has no AAAA record." + tail, n);
+        } else {
+            add(Kind::NoAaaaQuery, target, e,
+                std::string("Only the A record was requested. ") +
+                    (k.hasAaaa ? "The name does have an AAAA record." : "Whether an AAAA record exists could not be checked.") + tail, n);
+        }
+    }
+
+    void listeners(const Run& r) {
+        std::set<std::pair<Proto, uint16_t>> six;
+        auto open = [](const Addr& a) { return a.scope() == Scope::Any || a.scope() == Scope::Inside; };
+        auto server = [](const Event& e) { return e.act == Act::Listen || e.act == Act::UdpBind; };
+        for (auto& [e, n] : r.events)
+            if (server(e) && e.addr.v6 && open(e.addr)) six.emplace(e.proto, e.addr.port), v.seen6 += n;
+        for (auto& [e, n] : r.events)
+            if (server(e) && !e.addr.v6 && open(e.addr) && !six.contains({e.proto, e.addr.port}) &&
+                !ignored(e.addr.ipText(), e.addr.port))
+                add(Kind::Listener, "port " + (e.addr.port >= 32768 ? "chosen at run time" : std::to_string(e.addr.port)), e,
+                    "Bound to " + e.addr.ipText() + ", and nothing listened on the same port over IPv6.", n);
+    }
+};
+
+}  // namespace
+
+const char* title(Kind k) {
+    switch (k) {
+        case Kind::Literal: return "IPv4 address used directly";
+        case Kind::NoAaaaQuery: return "IPv6 address never looked up";
+        case Kind::AaaaIgnored: return "IPv6 address known but not tried";
+        case Kind::Listener: return "Listens on IPv4 only";
+        case Kind::NoIpv6Address: return "Destination has no IPv6 address";
+    }
+    return "";
+}
+
+std::set<std::string> namesToCheck(const Run* normal, const Run& sixOnly) {
+    std::set<std::string> out;
+    for (auto* r : {normal, &sixOnly})
+        if (r)
+            for (auto& [name, l] : r->lookups)
+                if (l.aaaa.empty()) out.insert(name);
+    return out;
+}
+
+Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
+    Judge j{ctx, {}, {}};
+    for (auto& [e, n] : r.events) {
+        if (e.act == Act::Bind && !e.addr.v6 && outside(e.addr) && !j.ignored(e.addr.ipText(), e.addr.port))
+            j.add(Kind::Literal, e.addr.ipText(), e, "The program tried to bind to this address.", n);
+        if (!outbound(e) || !outside(e.addr)) continue;
+        if (e.addr.v6)
+            // A bare UDP connect is an address check, not traffic.
+            j.v.seen6 += e.proto == Proto::Udp && e.act == Act::Connect ? 0 : n;
+        else
+            j.contact(r, e, n, false);
+    }
+    if (normal)
+        for (auto& [e, n] : normal->events) {
+            if (!outbound(e) || !outside(e.addr) || e.addr.v6) continue;
+            if (e.proto == Proto::Udp && e.act == Act::Connect) continue;
+            auto names = namesOf(*normal, e.addr);
+            bool again = names.empty() ? std::ranges::any_of(r.events, [&](auto& p) { return outbound(p.first) && p.first.addr == e.addr; })
+                                       : std::ranges::any_of(names, [&](auto& s) { return touched(r, s); });
+            if (!again) j.contact(*normal, e, n, true);
+        }
+    j.listeners(r);
+
+    for (auto& [name, l] : r.lookups) {
+        if (!l.aaaa.empty() || !l.a.empty()) continue;
+        auto it = ctx.known.find(name);
+        bool counted = std::ranges::any_of(j.v.findings, [&](auto& f) { return f.target.starts_with(name + ":"); });
+        if (!counted && it != ctx.known.end() && it->second.hasA.value_or(false) && !it->second.hasAaaa.value_or(true))
+            j.notes.insert(name + " was looked up and has only an IPv4 address, but no connection to it was seen.");
+    }
+    for (auto& s : r.blind) j.v.unchecked.push_back(s);
+    if (j.v.findings.empty()) {
+        if (j.v.seen6 == 0)
+            j.v.unchecked.push_back("The command opened no connection beyond this machine and no server port, so there was nothing to check.");
+        if (normal && normal->exitCode == 0 && r.exitCode != 0 && !r.stopped)
+            j.v.unchecked.push_back("The command failed (exit " + std::to_string(r.exitCode) +
+                                    ") only without IPv4, and no IPv4 use was seen that explains it.");
+        if (!normal && r.exitCode != 0 && !r.stopped)
+            j.v.unchecked.push_back("The command failed (exit " + std::to_string(r.exitCode) +
+                                    "). Leave out --once to see whether it also fails with IPv4.");
+    }
+    for (auto& s : r.relayNotes) j.notes.insert(s);
+    j.v.notes.assign(j.notes.begin(), j.notes.end());
+    return std::move(j.v);
+}
+
+}  // namespace six

@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "addr.hpp"
+
+namespace six {
+
+enum class Act { Connect, Send, Listen, UdpBind, Bind };
+enum class Proto { Tcp, Udp, Other };
+
+struct Event {
+    Act act;
+    Proto proto;
+    Addr addr;
+    std::string who;
+    auto operator<=>(const Event&) const = default;
+};
+
+struct Lookup {
+    bool askedA = false, askedAaaa = false;
+    std::set<Addr> a, aaaa;
+};
+
+// Everything one run of the command showed.
+struct Run {
+    std::map<Event, int> events;
+    std::map<std::string, Lookup> lookups;
+    std::set<std::string> blind;  // reasons why part of the run was not observed
+    std::set<std::string> relayNotes;
+    int exitCode = -1;
+    bool stopped = false;         // ended by --for
+};
+
+// What the resolver says about a name, asked outside the run.
+struct Known {
+    std::optional<bool> hasA, hasAaaa;
+};
+
+enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address };
+
+struct Finding {
+    Kind kind;
+    std::string target;
+    Proto proto;
+    std::string who;
+    std::string evidence;
+    int count = 0;
+};
+
+struct Verdict {
+    std::vector<Finding> findings;
+    std::vector<std::string> notes;
+    std::vector<std::string> unchecked;  // why the answer is "could not check"
+    int seen6 = 0;
+    int code() const { return !findings.empty() ? 1 : !unchecked.empty() ? 2 : 0; }
+};
+
+struct Context {
+    std::map<std::string, Known> known;
+    std::map<Addr, std::string> hostsFile;
+    std::set<std::string> ignore;  // names, addresses or :port
+};
+
+Verdict judge(const Run* normal, const Run& sixOnly, const Context& ctx);
+std::set<std::string> namesToCheck(const Run* normal, const Run& sixOnly);
+const char* title(Kind k);
+
+}  // namespace six

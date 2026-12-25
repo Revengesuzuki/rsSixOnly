@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <sys/socket.h>
+
+#include <array>
+#include <compare>
+#include <cstdint>
+#include <optional>
+#include <string>
+
+namespace six {
+
+enum class Scope { Any, Loopback, Inside, LinkLocal, Multicast, Broadcast, TestNet, External };
+
+// An IP address with a port. IPv4-mapped IPv6 addresses are stored as IPv4,
+// because that is what the kernel sends.
+struct Addr {
+    bool v6 = false;
+    std::array<uint8_t, 16> ip{};
+    uint16_t port = 0;
+
+    static std::optional<Addr> from(const sockaddr_storage& ss, size_t len);
+    static std::optional<Addr> parse(const std::string& text, uint16_t port = 0);
+
+    socklen_t to(sockaddr_storage& ss) const;
+    Scope scope() const;
+    Addr host() const;            // same address, port 0
+    std::string ipText() const;
+    std::string text() const;     // 192.0.2.1:80 or [2001:db8::1]:80
+    auto operator<=>(const Addr&) const = default;
+};
+
+// Addresses of the private link between the program and the relay.
+inline constexpr const char* kApp6 = "fd06:6::2";
+inline constexpr const char* kGate6 = "fd06:6::1";
+inline constexpr const char* kApp4 = "100.66.6.2";
+inline constexpr const char* kGate4 = "100.66.6.1";
+
+}  // namespace six

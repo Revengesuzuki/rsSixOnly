@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "relay.hpp"
+
+#include <netinet/in.h>
+#include <sys/epoll.h>
+
+#include <algorithm>
+#include <chrono>
+
+#include "dns.hpp"
+
+namespace six {
+
+Loop::Loop() : ep_(epoll_create1(EPOLL_CLOEXEC)) {
+    if (!ep_) failErrno("epoll");
+}
+
+void Loop::watch(int fd, uint32_t events, std::function<void(uint32_t)> f) {
+    epoll_event e{};
+    e.events = events;
+    e.data.fd = fd;
+    if (epoll_ctl(ep_.get(), EPOLL_CTL_ADD, fd, &e) < 0) failErrno("epoll_ctl");
+    f_[fd] = std::make_shared<std::function<void(uint32_t)>>(std::move(f));
+}
+
+void Loop::change(int fd, uint32_t events) {
+    epoll_event e{};
+    e.events = events;
+    e.data.fd = fd;
+    epoll_ctl(ep_.get(), EPOLL_CTL_MOD, fd, &e);
+}
+
+void Loop::drop(int fd) {
+    if (f_.erase(fd)) epoll_ctl(ep_.get(), EPOLL_CTL_DEL, fd, nullptr);
+}
+
+void Loop::turn(int timeoutMs) {
+    epoll_event e[32];
+    handled_ = epoll_wait(ep_.get(), e, 32, timeoutMs);
+    if (handled_ < 0) handled_ = 0;
+    for (int i = 0; i < handled_; ++i) {
+        auto it = f_.find(e[i].data.fd);
+        if (it == f_.end()) continue;  // dropped by an earlier callback
+        auto keep = it->second;
+        (*keep)(e[i].events);
+    }
+}
+
+namespace {
+
+constexpr size_t kMaxBuffer = 256 * 1024;
+constexpr size_t kMaxDestinations = 1024;
+
+Fd dial(const Addr& to, int type) {
+    Fd fd(socket(to.v6 ? AF_INET6 : AF_INET, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+    sockaddr_storage ss;
+    socklen_t len = to.to(ss);
+    if (!fd || (connect(fd.get(), reinterpret_cast<sockaddr*>(&ss), len) < 0 && errno != EINPROGRESS)) return {};
+    return fd;
+}
+
+}  // namespace
+
+struct Relay::Question {
+    Fd up;
+    int back;
+    sockaddr_storage peer;
+    socklen_t peerLen;
+    std::chrono::steady_clock::time_point asked = std::chrono::steady_clock::now();
+};
+
+// Side 0 is the program, side 1 the real destination.
+struct Relay::Pipe {
+    Fd fd[2];
+    std::string buf[2];             // read from side i, not yet written to the other one
+    bool eof[2] = {}, shut[2] = {};
+    bool connected = false;
+    Addr to;
+    std::string name;
+    std::vector<Addr> next;
+    std::string tap;                // DNS over TCP answers
+};
+
+Relay::Relay(Loop& loop, Sandbox& box, const RunOptions& o, Run& run) : loop_(loop), box_(box), o_(o), run_(run) {
+    openDns(*Addr::parse(kGate6, 53));
+}
+
+Relay::~Relay() {
+    while (!pipes_.empty()) finish(*pipes_.begin(), true);
+    for (auto& q : questions_) loop_.drop(q->up.get());
+    for (auto& [k, fd] : sockets_)
+        if (fd) loop_.drop(fd.get());
+}
+
+void Relay::learn(std::span<const uint8_t> packet) {
+    auto m = dns::parse(packet);
+    if (!m || m->name.empty()) return;
+    if (m->type != dns::kA && m->type != dns::kAaaa) return;
+    auto& l = run_.lookups[m->name];
+    (m->type == dns::kA ? l.askedA : l.askedAaaa) = true;
+    if (m->response)
+        for (auto& a : m->addresses) (a.v6 ? l.aaaa : l.a).insert(a);
+}
+
+void Relay::openDns(const Addr& at) {
+    Fd u = box_.outsideSocket(SOCK_DGRAM, at), t = box_.outsideSocket(SOCK_STREAM, at);
+    if (!u || !t) throw SetupError("could not start the DNS relay");
+    int ufd = u.get(), tfd = t.get();
+    loop_.watch(ufd, EPOLLIN, [this, ufd, at](uint32_t) { answerDns(ufd, at); });
+    loop_.watch(tfd, EPOLLIN, [this, tfd, at](uint32_t) { accept(tfd, at); });
+    sockets_[{Proto::Udp, at}] = std::move(u);
+    sockets_[{Proto::Tcp, at}] = std::move(t);
+}
+
+void Relay::answerDns(int fd, const Addr&) {
+    uint8_t b[65535];
+    auto q = std::make_shared<Question>();
+    q->peerLen = sizeof q->peer;
+    ssize_t n = recvfrom(fd, b, sizeof b, 0, reinterpret_cast<sockaddr*>(&q->peer), &q->peerLen);
+    if (n <= 0) return;
+    if (auto own = dns::localhost({b, size_t(n)}); !own.empty()) {
+        sendto(fd, own.data(), own.size(), 0, reinterpret_cast<sockaddr*>(&q->peer), q->peerLen);
+        return;
+    }
+    learn({b, size_t(n)});
+    std::erase_if(questions_, [&](auto& old) {
+        if (std::chrono::steady_clock::now() - old->asked < std::chrono::seconds(15)) return false;
+        loop_.drop(old->up.get());
+        return true;
+    });
+    // Resolvers retry on their own, and a repeated question goes to the next server.
+    static size_t turn = 0;
+    for (size_t i = 0; i < o_.resolvers.size() && !q->up; ++i) q->up = dial(o_.resolvers[(turn + i) % o_.resolvers.size()], SOCK_DGRAM);
+    if (o_.resolvers.size() > 1 && questions_.size() > 4) ++turn;
+    if (!q->up || send(q->up.get(), b, size_t(n), 0) < 0) return;
+    q->back = fd;
+    questions_.push_back(q);
+    loop_.watch(q->up.get(), EPOLLIN, [this, w = std::weak_ptr(q)](uint32_t) {
+        auto q = w.lock();
+        if (!q) return;
+        uint8_t r[65535];
+        ssize_t n = recv(q->up.get(), r, sizeof r, 0);
+        if (n > 0) {
+            learn({r, size_t(n)});
+            sendto(q->back, r, size_t(n), 0, reinterpret_cast<sockaddr*>(&q->peer), q->peerLen);
+        }
+        loop_.drop(q->up.get());
+        questions_.remove(q);
+    });
+}
+
+// Gets ready for a connection that is about to be made.
+void Relay::expect(Proto proto, const Addr& to) {
+    auto s = to.scope();
+    if ((s != Scope::External && s != Scope::TestNet) || to.port == 0) return;
+    if (!to.v6 && !o_.sandbox.ipv4) return;  // the kernel answers "network is unreachable"
+    if (sockets_.contains({proto, to})) return;
+    if (to.port == 53) return openDns(to);
+    if (sockets_.size() >= kMaxDestinations) {
+        run_.blind.insert("The program contacted more than " + std::to_string(kMaxDestinations) + " addresses, the rest was not relayed.");
+        return;
+    }
+    Fd fd = box_.outsideSocket(proto == Proto::Tcp ? SOCK_STREAM : SOCK_DGRAM, to);
+    if (!fd) {
+        run_.relayNotes.insert("The relay could not take connections for " + to.text() + ".");
+        return;
+    }
+    int n = fd.get();
+    if (proto == Proto::Tcp) {
+        loop_.watch(n, EPOLLIN, [this, n, to](uint32_t) { accept(n, to); });
+    } else {
+        // UDP is taken but not passed on.
+        loop_.watch(n, EPOLLIN, [this, n, to](uint32_t) {
+            char b[2048];
+            while (recv(n, b, sizeof b, 0) > 0) {}
+            run_.relayNotes.insert("UDP to " + to.text() + " was sent, but the relay does not pass UDP on.");
+        });
+    }
+    sockets_[{proto, to}] = std::move(fd);
+}
+
+std::vector<Addr> Relay::targets(const Addr& to, std::string& name) {
+    if (to.port == 53) {
+        for (auto& r : o_.resolvers)
+            if (to.scope() == Scope::Inside || r.v6 == to.v6) return {r};
+        return o_.resolvers;
+    }
+    for (auto& [n, l] : run_.lookups)
+        if ((to.v6 ? l.aaaa : l.a).contains(to.host())) {
+            name = n;
+            break;
+        }
+    if (auto it = o_.connectTo.find(name); it != o_.connectTo.end()) return {it->second};
+    std::vector<Addr> out{to};
+    if (to.v6 && !name.empty() && !o_.resolvers.empty())
+        // Build machines often have no IPv6 of their own. The same name over
+        // IPv4 is the next best thing.
+        if (auto a = dns::ask(o_.resolvers[0], name, dns::kA))
+            for (Addr x : *a)
+                if (!x.v6) x.port = to.port, out.push_back(x);
+    return out;
+}
+
+void Relay::accept(int listener, const Addr& to) {
+    for (;;) {
+        Fd c(accept4(listener, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
+        if (!c) return;
+        auto p = std::make_shared<Pipe>();
+        p->fd[0] = std::move(c);
+        p->to = to;
+        p->next = targets(to, p->name);
+        pipes_.insert(p);
+        loop_.watch(p->fd[0].get(), 0, [this, w = std::weak_ptr(p)](uint32_t e) {
+            auto p = w.lock();
+            if (!p) return;
+            if ((e & EPOLLERR) || ((e & EPOLLHUP) && !p->connected)) return finish(p, true);
+            pump(p, 0);
+        });
+        dialNext(p);
+    }
+}
+
+void Relay::dialNext(const std::shared_ptr<Pipe>& p) {
+    if (p->fd[1]) loop_.drop(p->fd[1].get());
+    p->fd[1].reset();
+    while (!p->next.empty() && !p->fd[1]) {
+        Addr t = p->next.front();
+        p->next.erase(p->next.begin());
+        p->fd[1] = dial(t, SOCK_STREAM);
+        if (p->fd[1] && p->to.v6 && !t.v6 && p->to.port != 53 && !o_.connectTo.contains(p->name))
+            run_.relayNotes.insert("This machine could not reach " + p->to.text() + " over IPv6, so the relay used the IPv4 address of " +
+                                   p->name + ". That the server itself answers over IPv6 was not checked.");
+    }
+    if (!p->fd[1]) {
+        run_.relayNotes.insert("The program used IPv6 for " + p->to.text() + ", but the relay could not reach it.");
+        return finish(p, true);
+    }
+    loop_.watch(p->fd[1].get(), EPOLLOUT, [this, w = std::weak_ptr(p)](uint32_t) {
+        auto p = w.lock();
+        if (!p) return;
+        if (!p->connected) {
+            int err = 0;
+            socklen_t n = sizeof err;
+            getsockopt(p->fd[1].get(), SOL_SOCKET, SO_ERROR, &err, &n);
+            if (err) return dialNext(p);
+            p->connected = true;
+        }
+        pump(p, 1);
+    });
+}
+
+void Relay::pump(const std::shared_ptr<Pipe>& p, int) {
+    if (!p->connected) return refresh(p);
+    for (int i = 0; i < 2; ++i) {
+        char b[65536];
+        while (!p->eof[i] && p->buf[i].size() < kMaxBuffer) {
+            ssize_t n = recv(p->fd[i].get(), b, sizeof b, 0);
+            if (n > 0) {
+                p->buf[i].append(b, size_t(n));
+                if (i == 1 && p->to.port == 53 && p->tap.size() < 65537) {
+                    p->tap.append(b, size_t(n));
+                    auto* t = reinterpret_cast<const uint8_t*>(p->tap.data());
+                    size_t want = p->tap.size() >= 2 ? size_t(t[0] << 8 | t[1]) + 2 : 0;
+                    if (want && p->tap.size() >= want) learn({t + 2, want - 2}), p->tap.erase(0, want);
+                }
+            } else if (n == 0) {
+                p->eof[i] = true;
+            } else if (errno == EAGAIN || errno == EINTR) {
+                break;
+            } else {
+                return finish(p, true);
+            }
+        }
+        int o = 1 - i;
+        while (!p->buf[i].empty()) {
+            ssize_t n = send(p->fd[o].get(), p->buf[i].data(), p->buf[i].size(), MSG_NOSIGNAL);
+            if (n > 0) p->buf[i].erase(0, size_t(n));
+            else if (n < 0 && errno != EAGAIN && errno != EINTR) return finish(p, true);
+            else break;
+        }
+        if (p->eof[i] && p->buf[i].empty() && !p->shut[o]) {
+            shutdown(p->fd[o].get(), SHUT_WR);
+            p->shut[o] = true;
+        }
+    }
+    if (p->shut[0] && p->shut[1]) return finish(p, false);
+    refresh(p);
+}
+
+void Relay::refresh(const std::shared_ptr<Pipe>& p) {
+    if (!p->connected) return;
+    for (int i = 0; i < 2; ++i) {
+        uint32_t e = 0;
+        if (!p->eof[i] && p->buf[i].size() < kMaxBuffer) e |= EPOLLIN;
+        if (!p->buf[1 - i].empty()) e |= EPOLLOUT;
+        loop_.change(p->fd[i].get(), e);
+    }
+}
+
+void Relay::finish(const std::shared_ptr<Pipe>& keep, bool reset) {
+    auto p = keep;  // the caller may hold a reference into pipes_
+    for (auto& fd : p->fd) {
+        if (!fd) continue;
+        loop_.drop(fd.get());
+        linger l{1, 0};
+        if (reset) setsockopt(fd.get(), SOL_SOCKET, SO_LINGER, &l, sizeof l);
+        fd.reset();
+    }
+    pipes_.erase(p);
+}
+
+}  // namespace six

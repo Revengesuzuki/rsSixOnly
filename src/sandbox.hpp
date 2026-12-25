@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <sys/types.h>
+
+#include <string>
+#include <vector>
+
+#include "addr.hpp"
+#include "util.hpp"
+
+namespace six {
+
+// Two network namespaces joined by a veth pair. The command runs in one of
+// them. The other owns every address outside, and a helper process there
+// creates listening sockets for the relay on request.
+class Sandbox {
+public:
+    struct Options {
+        std::vector<std::string> command;
+        bool ipv4 = false;       // normal run: IPv4 works too
+        bool loopback4 = true;   // keep 127.0.0.1
+        std::string resolvConf, nsswitch, hosts;  // files mounted over the system's own
+    };
+
+    explicit Sandbox(const Options& o);
+    ~Sandbox();
+    Sandbox(const Sandbox&) = delete;
+
+    int notifyFd() const { return notify_.get(); }
+    int control() const { return ctl_.get(); }
+    // A socket in the outside namespace bound to a, listening if it is TCP.
+    Fd outsideSocket(int type, const Addr& a);
+    // Reads the exit message. Returns false if it was something else.
+    bool readExit(int& code);
+    void signalCommand(int sig);
+
+private:
+    Fd ctl_, notify_;
+    pid_t helper_ = -1;
+    int exit_ = -1;
+};
+
+}  // namespace six
