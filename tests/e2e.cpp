@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Runs the real program against a DNS server and an echo server of its own.
 #include <arpa/inet.h>
+#include <netinet/in.h>
 #include <poll.h>
+#include <sched.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -14,13 +16,15 @@
 #include <vector>
 
 #include "dns.hpp"
+#include "netlink.hpp"
 
 using six::Addr;
 
-static int bound(int type, uint16_t& port) {
-    int fd = socket(AF_INET, type | SOCK_CLOEXEC, 0);
+static int bound(int type, uint16_t& port, const char* ip = "127.0.0.1") {
+    auto a = *Addr::parse(ip, port);
+    int fd = socket(a.v6 ? AF_INET6 : AF_INET, type | SOCK_CLOEXEC, 0);
     sockaddr_storage ss;
-    socklen_t n = Addr::parse("127.0.0.1")->to(ss);
+    socklen_t n = a.to(ss);
     if (bind(fd, reinterpret_cast<sockaddr*>(&ss), n)) return -1;
     n = sizeof ss;
     getsockname(fd, reinterpret_cast<sockaddr*>(&ss), &n);
@@ -32,7 +36,9 @@ static int bound(int type, uint16_t& port) {
 static void dnsServer(int fd) {
     const std::map<std::pair<std::string, int>, std::string> zone{
         {{"dual.test", 1}, "198.51.100.7"}, {{"dual.test", 28}, "2001:db8:5::7"},
-        {{"four.test", 1}, "198.51.100.8"}, {{"six.test", 28}, "2001:db8:5::9"}};
+        {{"four.test", 1}, "198.51.100.8"}, {{"six.test", 28}, "2001:db8:5::9"},
+        {{"real.test", 1}, "198.51.100.17"}, {{"real.test", 28}, "2001:db8:5::17"},
+        {{"closed.test", 1}, "198.51.100.17"}, {{"closed.test", 28}, "2001:db8:5::18"}};
     for (;;) {
         uint8_t b[1500];
         sockaddr_storage p;
@@ -107,7 +113,14 @@ int main(int argc, char** argv) {
     const std::string tool = argv[1], probe = argv[2];
     if (int fd = socket(AF_INET6, SOCK_STREAM, 0); fd < 0) return std::puts("no IPv6 in this kernel, skipped"), 77;
     else close(fd);
-    uint16_t dnsPort = 0, echoPort = 0;
+    // As root, a network of our own holds real servers on both kinds of address.
+    bool real = geteuid() == 0 && unshare(CLONE_NEWNET) == 0;
+    uint16_t dnsPort = 0, echoPort = 0, port = 7007;
+    if (real) {
+        six::nl::up("lo");
+        for (auto ip : {"198.51.100.17", "2001:db8:5::17", "2001:db8:5::18"}) six::nl::address("lo", *Addr::parse(ip), ip[0] == '2' ? 128 : 32);
+        for (auto ip : {"198.51.100.17", "2001:db8:5::17"}) std::thread(echoServer, bound(SOCK_STREAM, port, ip)).detach();
+    }
     std::thread(dnsServer, bound(SOCK_DGRAM, dnsPort)).detach();
     std::thread(echoServer, bound(SOCK_STREAM, echoPort)).detach();
     std::string dns = "127.0.0.1:" + std::to_string(dnsPort), echoOnly = std::to_string(echoPort), echo = "127.0.0.1:" + echoOnly;
@@ -118,7 +131,7 @@ int main(int argc, char** argv) {
         std::string has, hasNot;
     };
     const std::string none = "IPv4 dependenc", kFine = "no IPv4 dependency";
-    const std::vector<Case> cases{
+    std::vector<Case> cases{
         {{}, {"any", "dual.test"}, 0, kFine, "fails in the normal run"},
         {{"--once"}, {"any", "six.test"}, 0, kFine, ""},
         {{}, {"ask4", "dual.test"}, 1, "never looked up: dual.test:7007", "fails in the normal run"},
@@ -155,6 +168,12 @@ int main(int argc, char** argv) {
         {{"--json", "/proc/self/fd/2", "--host-port", "1"}, {"nothing"}, 2, "\"result\": \"could-not-check\"", ""},
         {{"--json", "/no/such/place"}, {"nothing"}, 2, "cannot write", "normal run"},
     };
+    if (real) {
+        // The relay reaches these over the machine's own network.
+        cases.push_back({{}, {"any", "real.test"}, 0, kFine, "note:"});
+        cases.push_back({{}, {"ask4", "real.test"}, 1, "never looked up: real.test:7007", "fails in the normal run"});
+        cases.push_back({{}, {"any", "closed.test"}, 1, "refuses IPv6: closed.test:7007", "note:"});
+    }
     int bad = 0;
     for (auto& c : cases) {
         std::vector<std::string> a{tool, "--dns", dns};

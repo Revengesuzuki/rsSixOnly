@@ -106,6 +106,12 @@ int main() {
     v = judge(&normal, run({{Act::Connect, T, v6, p}}), ctx);
     CHECK(v.code() == 0);
 
+    // the destination refuses IPv6
+    auto closed = run({{Act::Connect, T, v6, p}});
+    closed.refused6.insert(v6);
+    v = judge(nullptr, closed, ctx);
+    CHECK(v.code() == 1 && v.findings[0].kind == Kind::Refused && v.findings[0].target == "x.test:443");
+
     // listeners
     Run r;
     v = judge(nullptr, run({{Act::Listen, T, at("0.0.0.0", 80), p}}), ctx);
@@ -158,7 +164,7 @@ int main() {
     CHECK(j.find("\"program\": \"x\\\"\\\\\\u000a?%\"") != std::string::npos);
     CHECK(j.find("\"exit_code\": 1, \"stopped\": false}, \"without_ipv4\": null") != std::string::npos);
     auto md = markdown(bad1);
-    CHECK(md.find("a&#124;b&#60;i&#62;") != std::string::npos);
+    CHECK(md.find("<code>a&#124;b&#60;i&#62;</code>") != std::string::npos);
     auto an = annotations(bad1);
     CHECK(an.find("%0A") != std::string::npos && an.find("%25") != std::string::npos && an.find('\n') == an.size() - 1);
 
