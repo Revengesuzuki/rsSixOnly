@@ -30,8 +30,9 @@ It works on whatever the command starts, in any language, including Go programs 
 - **IPv6 address known but not tried.** DNS returned both, and only IPv4 was used.
 - **Listens on IPv4 only.** A port was open on IPv4 and nothing listened on the same port over IPv6. A port that differs between the two runs gets a note instead.
 - **Destination has no IPv6 address.** Not your code, but the connection still dies. `--ignore NAME` hides it.
+- **Destination refuses IPv6.** The name has an IPv6 address, but the server accepts connections over IPv4 only. Your machine needs IPv6 of its own for this one.
 
-A program that tries IPv6 and also IPv4 is not reported. A UDP socket that is connected but never used is not reported either, because programs do that to find their own address. Nothing on 127.0.0.1 is reported. A finding is a dependency, which is not always a mistake: some libraries document IPv4 as their default.
+A program that tries IPv6 and also IPv4 is not reported. A UDP socket that is connected but never used is not reported either, because programs do that to find their own address. Nothing on 127.0.0.1 is reported. Multicast and broadcast searches on the local network get a note. A finding is a dependency, which is not always a mistake: some libraries document IPv4 as their default.
 
 ## Exit codes
 
@@ -86,11 +87,11 @@ The step fails on exit codes 1 and 2. Findings appear as warnings and in a table
 
 ## JSON
 
-`--json FILE` writes the result to a file as well. It is also written when the check could not run.
+`--json FILE` writes the result to a file as well. It holds every finding, while the terminal shows the first five of one kind for each program. It is also written when the check could not run.
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "exit_code": 1,
   "result": "dependency",
   "findings": [
@@ -103,7 +104,7 @@ The step fails on exit codes 1 and 2. Findings appear as warnings and in a table
 }
 ```
 
-The kinds are `address-used-directly`, `ipv6-never-looked-up`, `ipv6-not-tried`, `listens-on-ipv4-only` and `destination-without-ipv6`. `result` is `no-dependency`, `dependency` or `could-not-check`.
+The kinds are `address-used-directly`, `ipv6-never-looked-up`, `ipv6-not-tried`, `listens-on-ipv4-only`, `destination-without-ipv6` and `destination-refuses-ipv6`. `result` is `no-dependency`, `dependency` or `could-not-check`.
 
 ## How it works
 
@@ -113,9 +114,12 @@ DNS questions go to your own resolver. IPv6 connections are passed on to the rea
 
 ## Limits
 
+- It has not been tried on a machine that has IPv6 internet access. The relay was tested with IPv6 servers on the same machine.
 - UDP packets are recorded but not passed on, so HTTP/3 and similar protocols get no answer. The dependency is still found.
 - Names are looked up through `/etc/hosts` and DNS. mDNS and other name services are off.
 - `io_uring` is reported as unavailable. 32-bit programs are noticed but not checked.
+- Ping and other raw packets are noticed but not checked.
+- The command runs twice. If the first run leaves files behind that stop the second, let the command clean up after itself.
 - Only code that runs can be checked.
 
 ## License
