@@ -35,6 +35,8 @@ public:
     Relay(Loop& loop, Sandbox& box, const RunOptions& o, Run& run);
     ~Relay();
     void expect(Proto proto, const Addr& to);
+    // Gives up on destinations that stay silent when there is another address to try.
+    void tick();
 
 private:
     struct Pipe;

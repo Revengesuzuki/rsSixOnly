@@ -76,6 +76,7 @@ Scope Addr::scope() const {
     }
     if (ip[0] == 0) return Scope::Any;
     if (ip[0] == 127) return Scope::Loopback;
+    if (ip[0] == 100 && ip[1] == 66 && ip[2] == 6 && ip[3] == 255) return Scope::Broadcast;  // of the private link
     if (ip[0] == 255 && ip[1] == 255 && ip[2] == 255 && ip[3] == 255) return Scope::Broadcast;
     if (ip[0] >= 224 && ip[0] < 240) return Scope::Multicast;
     // RFC 5737 blocks and class E. They never exist on a real network.

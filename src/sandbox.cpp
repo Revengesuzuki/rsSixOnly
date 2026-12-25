@@ -264,6 +264,9 @@ Fd boundSocket(int type, const Addr& a) {
         _exit(125);
     }
     prctl(PR_SET_PDEATHSIG, SIGKILL);  // cleared by the change of user
+    // A command that ends its whole process group must not take us with it. On a
+    // terminal it stays in ours, because only one group can read from there.
+    if (!isatty(0)) setpgid(0, 0);
     std::vector<char*> argv;
     for (auto& a : o.command) argv.push_back(const_cast<char*>(a.c_str()));
     argv.push_back(nullptr);

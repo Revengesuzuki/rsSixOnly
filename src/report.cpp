@@ -74,6 +74,24 @@ std::string commandText(const std::string& s) {
     return out;
 }
 
+// A program with a built-in list of servers would fill the screen. People see
+// the first few findings of one kind and program, the JSON report has them all.
+struct Shown {
+    std::vector<Finding> findings;
+    std::vector<std::string> rest;
+};
+
+Shown shorten(const Verdict& v) {
+    constexpr int kMost = 5;
+    Shown s;
+    std::map<std::pair<Kind, std::string>, int> seen;
+    for (auto& f : v.findings)
+        if (++seen[{f.kind, f.who}] <= kMost) s.findings.push_back(f);
+    for (auto& [k, n] : seen)
+        if (n > kMost) s.rest.push_back(std::to_string(n - kMost) + " more of the kind \"" + title(k.first) + "\" from " + k.second);
+    return s;
+}
+
 std::string headline(const Verdict& v) {
     if (v.code() == 0) return "no IPv4 dependency in what this run did";
     if (v.code() == 2) return "could not check";
@@ -84,11 +102,13 @@ std::string headline(const Verdict& v) {
 
 void print(std::ostream& o, const Verdict& v) {
     o << "\n";
-    for (auto& f : v.findings) {
+    auto s = shorten(v);
+    for (auto& f : s.findings) {
         o << title(f.kind) << ": " << f.target << " (" << protoName(f.proto) << ")\n";
         o << "    " << f.who << (f.count > 1 ? ", " + std::to_string(f.count) + " times" : "") << "\n";
         o << "    " << f.evidence << "\n";
     }
+    for (auto& r : s.rest) o << "... and " << r << "\n";
     for (auto& n : v.notes) o << "note: " << n << "\n";
     o << "rssixonly: " << headline(v) << "\n";
     for (auto& u : v.unchecked) o << (v.code() == 1 ? "  also: " : "  ") << u << "\n";
@@ -111,12 +131,13 @@ std::string json(const Verdict& v, const std::string& version, const Run* normal
 
 std::string markdown(const Verdict& v) {
     std::string out = "### rsSixOnly: " + headline(v) + "\n\n";
-    if (!v.findings.empty()) {
+    if (auto s = shorten(v); !v.findings.empty()) {
         out += "| Finding | Where | Program | Evidence |\n|---|---|---|---|\n";
-        for (auto& f : v.findings)
+        for (auto& f : s.findings)
             out += std::string("| ") + title(f.kind) + " | <code>" + cell(f.target) + "</code> (" + protoName(f.proto) + ") | <code>" +
                    cell(f.who) + "</code> | " + cell(f.evidence) + " |\n";
         out += "\n";
+        for (auto& r : s.rest) out += "- And " + cell(r) + "\n";
     }
     for (auto& u : v.unchecked) out += "- Not checked: " + cell(u) + "\n";
     for (auto& n : v.notes) out += "- Note: " + cell(n) + "\n";
@@ -125,7 +146,7 @@ std::string markdown(const Verdict& v) {
 
 std::string annotations(const Verdict& v) {
     std::string out;
-    for (auto& f : v.findings)
+    for (auto& f : shorten(v).findings)
         out += std::string("::warning title=") + title(f.kind) + "::" + commandText(f.target + " - " + f.who + ". " + f.evidence) + "\n";
     return out;
 }

@@ -50,6 +50,7 @@ namespace {
 
 constexpr size_t kMaxBuffer = 256 * 1024;
 constexpr size_t kMaxDestinations = 1024;
+constexpr std::chrono::seconds kPatience{4};
 
 Fd dial(const Addr& to, int type) {
     Fd fd(socket(to.v6 ? AF_INET6 : AF_INET, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
@@ -79,6 +80,7 @@ struct Relay::Pipe {
     std::string name;
     std::vector<Addr> next;
     Addr dialed;
+    std::chrono::steady_clock::time_point since;
     bool refused6 = false;
     std::string tap;                // DNS over TCP answers
 };
@@ -237,6 +239,7 @@ void Relay::dialNext(const std::shared_ptr<Pipe>& p) {
         p->next.erase(p->next.begin());
         p->fd[1] = dial(t, SOCK_STREAM);
         p->dialed = t;
+        p->since = std::chrono::steady_clock::now();
         if (p->fd[1] && p->to.v6 && !t.v6 && !p->refused6 && p->to.port != 53 && !o_.connectTo.contains(p->name))
             run_.relayNotes.insert("This machine could not reach " + p->to.text() + " over IPv6, so the relay used the IPv4 address of " +
                                    p->name + ". That the server itself answers over IPv6 was not checked.");
@@ -265,6 +268,14 @@ void Relay::dialNext(const std::shared_ptr<Pipe>& p) {
         }
         pump(p, 1);
     });
+}
+
+void Relay::tick() {
+    auto now = std::chrono::steady_clock::now();
+    std::vector<std::shared_ptr<Pipe>> silent;
+    for (auto& p : pipes_)
+        if (!p->connected && !p->next.empty() && now - p->since > kPatience) silent.push_back(p);
+    for (auto& p : silent) dialNext(p);
 }
 
 void Relay::pump(const std::shared_ptr<Pipe>& p, int) {

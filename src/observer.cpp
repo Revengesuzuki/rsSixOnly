@@ -53,6 +53,10 @@ Proto protoOf(int fd) {
     int type = 0;
     socklen_t n = sizeof type;
     if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &n) < 0) return Proto::Other;
+    int number = 0;
+    n = sizeof number;
+    getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &number, &n);
+    if (number == IPPROTO_ICMP || number == IPPROTO_ICMPV6) return Proto::Other;  // ping
     return type == SOCK_STREAM ? Proto::Tcp : type == SOCK_DGRAM ? Proto::Udp : Proto::Other;
 }
 
@@ -86,7 +90,10 @@ void Observer::record(Act act, int tgid, int sock, const Addr& given) {
     }
     Addr a = given;
     Proto proto = protoOf(fd.get());
-    if (proto == Proto::Other) return;
+    if (proto == Proto::Other) {
+        if (act == Act::Connect || act == Act::Send) run_.relayNotes.insert(who(tgid) + " sent packets without TCP or UDP, as ping does. Those are not checked.");
+        return;
+    }
     if (act == Act::Listen) {
         sockaddr_storage ss{};
         socklen_t n = sizeof ss;

@@ -145,6 +145,21 @@ struct Judge {
                 "The server refused the connection to " + e.addr.text() + " and accepted one over IPv4.", n);
     }
 
+    // Finding others on the local network. Often an extra, so it is only
+    // mentioned, unless the command fails without it.
+    void group(const Run& r, const Event& e, int n, bool fails) {
+        auto s = e.addr.scope();
+        if (e.act != Act::Send || e.addr.v6 || (s != Scope::Multicast && s != Scope::Broadcast) || ignored(e.addr.ipText(), e.addr.port)) return;
+        if (std::ranges::any_of(r.events, [&](auto& p) {
+                return p.first.act == Act::Send && p.first.addr.v6 && p.first.addr.scope() == Scope::Multicast && p.first.addr.port == e.addr.port;
+            })) return;
+        std::string how = s == Scope::Multicast ? "multicast" : "broadcast";
+        if (fails)
+            add(Kind::Literal, e.addr.text(), e, "The program searches the local network with IPv4 " + how + " only, and the command fails without IPv4.", n);
+        else
+            notes.insert(e.who + " searched the local network with IPv4 " + how + " only, port " + std::to_string(e.addr.port) + ". Not counted.");
+    }
+
     // Reports what r opened on IPv4 only. The other run helps to tell a service,
     // which has the same port each time, from test servers, checks at startup and
     // UDP clients that choose where they send from.
@@ -166,7 +181,7 @@ struct Judge {
         }
     }
     static bool server(const Event& e) {
-        return (e.act == Act::Listen || e.act == Act::UdpBind) && (e.addr.scope() == Scope::Any || e.addr.scope() == Scope::Inside);
+        return (e.act == Act::Listen || e.act == Act::UdpBind) && (e.addr.scope() == Scope::Any || e.addr.scope() == Scope::Inside || e.addr.scope() == Scope::Multicast);
     }
     // Was this port asked for by number?
     static bool asked(const Run& r, const Event& e) {
@@ -222,6 +237,10 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
                                        : std::ranges::any_of(names, [&](auto& s) { return touched(r, s); });
             if (!again) j.contact(*normal, e, n, true);
         }
+    bool fails = normal && normal->exitCode == 0 && r.exitCode != 0 && !r.stopped;
+    bool unexplained = fails && j.v.findings.empty();
+    const Run& full = normal ? *normal : r;
+    for (auto& [e, n] : full.events) j.group(full, e, n, unexplained);
     j.listeners(r, normal, false);
     if (normal) j.listeners(*normal, &r, true);
 
@@ -236,9 +255,9 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
     if (j.v.findings.empty()) {
         if (j.v.seen6 == 0)
             j.v.unchecked.push_back("The command opened no connection beyond this machine and no server port, so there was nothing to check.");
-        if (normal && normal->exitCode == 0 && r.exitCode != 0 && !r.stopped)
+        if (fails)
             j.v.unchecked.push_back("The command failed (exit " + std::to_string(r.exitCode) +
-                                    ") only without IPv4, and no IPv4 use was seen that explains it.");
+                                    ") only without IPv4, and no IPv4 use was seen that explains it. Files that the first run left behind can also cause this.");
         if (!normal && r.exitCode != 0 && !r.stopped)
             j.v.unchecked.push_back("The command failed (exit " + std::to_string(r.exitCode) +
                                     "). Leave out --once to see whether it also fails with IPv4.");

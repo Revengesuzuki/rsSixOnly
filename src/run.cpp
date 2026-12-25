@@ -29,6 +29,7 @@ Run runCommand(const RunOptions& o) {
     int sent = 0;
     while (!box.readExit(code)) {
         loop.turn(200);
+        relay.tick();
         if (o.stopAfter > 0) {
             auto over = std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - start).count() - o.stopAfter;
             if (over >= 0 && sent == 0) box.signalCommand(SIGTERM), sent = 1, run.stopped = true;
