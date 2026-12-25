@@ -71,6 +71,10 @@ int main() {
     ctx.known["x.test"] = {true, true};
     v = judge(nullptr, run({{Act::Send, U, v4, p}}, true, false), ctx);
     CHECK(v.code() == 1 && v.findings[0].kind == Kind::NoAaaaQuery);
+    v = judge(nullptr, run({{Act::Connect, U, v4, p}, {Act::Connect, T, v4, p}}, true, false), ctx);
+    CHECK(v.findings.size() == 1 && v.findings[0].proto == T);
+    v = judge(nullptr, run({{Act::Connect, U, v4, p}}, true, false), ctx);
+    CHECK(v.findings.size() == 1);
     ctx.known["x.test"] = {true, false};
     v = judge(nullptr, run({{Act::Send, U, v4, p}}, true, false), ctx);
     CHECK(v.code() == 1 && v.findings[0].kind == Kind::NoIpv6Address);
