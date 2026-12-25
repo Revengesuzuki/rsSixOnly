@@ -110,7 +110,7 @@ int main(int argc, char** argv) {
     uint16_t dnsPort = 0, echoPort = 0;
     std::thread(dnsServer, bound(SOCK_DGRAM, dnsPort)).detach();
     std::thread(echoServer, bound(SOCK_STREAM, echoPort)).detach();
-    std::string dns = "127.0.0.1:" + std::to_string(dnsPort), echo = "127.0.0.1:" + std::to_string(echoPort);
+    std::string dns = "127.0.0.1:" + std::to_string(dnsPort), echoOnly = std::to_string(echoPort), echo = "127.0.0.1:" + echoOnly;
 
     struct Case {
         std::vector<std::string> options, command;
@@ -130,8 +130,14 @@ int main(int argc, char** argv) {
         {{}, {"udp-any", "dual.test"}, 0, kFine, ""},
         {{"--once"}, {"direct", "8.8.8.8"}, 1, "used directly: 8.8.8.8:7007", ""},
         {{"--once"}, {"mapped", "8.8.8.8"}, 1, "used directly: 8.8.8.8:7007", ""},
-        {{"--once"}, {"direct", "192.0.2.1"}, 2, "documentation address", "used directly"},
+        {{"--once"}, {"direct", "192.0.2.1"}, 2, "no real network uses", "used directly"},
+        {{}, {"udp-connect", "8.8.8.8"}, 2, "but sent nothing", "used directly"},
+        {{}, {"udp-connect", "8.8.8.8", "send"}, 1, "used directly: 8.8.8.8:7007 (udp)", "sent nothing"},
+        {{}, {"udp-connect", "2001:db8::1"}, 2, "nothing to check", ""},
+        {{}, {"udp-connect", "2001:db8::1", "send"}, 0, kFine, ""},
         {{}, {"listen4"}, 1, "Listens on IPv4 only: port 7008", ""},
+        {{}, {"listen4-config"}, 1, "the program opened no port", ""},
+        {{}, {"listen-any-port"}, 2, "different in each run", "Listens on IPv4 only"},
         {{}, {"listen6"}, 0, kFine, ""},
         {{}, {"listen46"}, 0, kFine, ""},
         {{"--for", "1"}, {"serve"}, 0, kFine, "failed"},
@@ -141,6 +147,13 @@ int main(int argc, char** argv) {
         {{}, {"fail6"}, 2, "only without IPv4", ""},
         {{}, {"exit", "3"}, 2, "already fails in the normal run (exit 3)", ""},
         {{}, {"leave"}, 2, "nothing to check", ""},
+        {{}, {"local", echoOnly}, 2, "already fails in the normal run", "service answered"},
+        {{"--host-port", echoOnly}, {"local", echoOnly}, 2, "service answered", "fails in the normal run"},
+        {{"--host-port", echoOnly, "--no-loopback4"}, {"local", echoOnly}, 2, "only without IPv4", ""},
+        {{"--host-port", "1"}, {"nothing"}, 2, "nothing on this machine listens", "normal run"},
+        {{"--json", "/proc/self/fd/2"}, {"ask4", "dual.test"}, 1, "\"kind\": \"ipv6-never-looked-up\", \"target\": \"dual.test:7007\"", ""},
+        {{"--json", "/proc/self/fd/2", "--host-port", "1"}, {"nothing"}, 2, "\"result\": \"could-not-check\"", ""},
+        {{"--json", "/no/such/place"}, {"nothing"}, 2, "cannot write", "normal run"},
     };
     int bad = 0;
     for (auto& c : cases) {

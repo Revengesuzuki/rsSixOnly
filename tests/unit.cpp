@@ -3,6 +3,7 @@
 
 #include "dns.hpp"
 #include "judge.hpp"
+#include "report.hpp"
 
 using namespace six;
 
@@ -14,7 +15,10 @@ static Addr at(const char* ip, uint16_t port = 443) { return *Addr::parse(ip, po
 static Run run(std::vector<Event> events, bool a = true, bool aaaa = true) {
     Run r;
     r.exitCode = 0;
-    for (auto& e : events) r.events[e]++;
+    for (auto& e : events) {
+        r.events[e]++;
+        if (e.act == Act::Listen) r.tcpBound.insert(e.addr.port);
+    }
     Lookup l;
     l.askedA = a;
     l.askedAaaa = aaaa;
@@ -39,6 +43,7 @@ int main() {
     CHECK(at("0.0.0.0").scope() == Scope::Any);
     CHECK(at("169.254.169.254").scope() == Scope::External);
     CHECK(at("203.0.113.5").scope() == Scope::TestNet);
+    CHECK(at("240.0.0.0").scope() == Scope::TestNet);
     CHECK(at("fe80::1").scope() == Scope::LinkLocal);
 
     // DNS
@@ -75,6 +80,21 @@ int main() {
     CHECK(v.findings.size() == 1 && v.findings[0].proto == T);
     v = judge(nullptr, run({{Act::Connect, U, v4, p}}, true, false), ctx);
     CHECK(v.findings.size() == 1);
+    // a UDP connect to a fixed address counts only if something was sent there
+    const Addr far = at("8.8.8.8", 80);
+    auto probe = run({{Act::Connect, U, far, p}, {Act::Connect, T, v6, p}});
+    v = judge(&probe, probe, ctx);
+    CHECK(v.code() == 0 && v.notes.size() == 1);
+    CHECK(judge(nullptr, probe, ctx).code() == 0);
+    auto sends = probe;
+    sends.udpArrived.insert(far);
+    v = judge(&sends, probe, ctx);
+    CHECK(v.code() == 1 && v.findings[0].kind == Kind::Literal);
+    // fixed addresses of both kinds for the same service
+    v = judge(nullptr, run({{Act::Connect, T, at("8.8.8.8", 53), p}, {Act::Connect, T, at("2001:4860:4860::8888", 53), p}}), ctx);
+    CHECK(v.code() == 0);
+    v = judge(nullptr, run({{Act::Connect, T, at("8.8.8.8", 53), p}, {Act::Connect, T, at("2001:4860:4860::8888", 54), p}}), ctx);
+    CHECK(v.code() == 1);
     ctx.known["x.test"] = {true, false};
     v = judge(nullptr, run({{Act::Send, U, v4, p}}, true, false), ctx);
     CHECK(v.code() == 1 && v.findings[0].kind == Kind::NoIpv6Address);
@@ -87,6 +107,7 @@ int main() {
     CHECK(v.code() == 0);
 
     // listeners
+    Run r;
     v = judge(nullptr, run({{Act::Listen, T, at("0.0.0.0", 80), p}}), ctx);
     CHECK(v.code() == 1 && v.findings[0].kind == Kind::Listener);
     v = judge(nullptr, run({{Act::Listen, T, at("0.0.0.0", 80), p}, {Act::Listen, T, at("::", 80), p}}), ctx);
@@ -96,8 +117,30 @@ int main() {
     v = judge(nullptr, run({{Act::Listen, T, at("127.0.0.1", 80), p}, {Act::Connect, T, at("127.0.0.1", 80), p}}), ctx);
     CHECK(v.code() == 2);
 
+    r = run({{Act::Listen, T, at("0.0.0.0", 50051), p}});
+    CHECK(judge(&r, r, ctx).findings.size() == 1 && judge(&r, r, ctx).findings[0].target == "port 50051");
+    auto other = run({{Act::Listen, T, at("0.0.0.0", 50052), p}});
+    v = judge(&other, r, ctx);
+    CHECK(v.code() == 2 && v.notes.size() == 1);
+    Run early;
+    CHECK(judge(&early, r, ctx).findings.size() == 1);
+    v = judge(&r, early, ctx);
+    CHECK(v.findings.size() == 1 && v.findings[0].evidence.find("normal run") != std::string::npos);
+    r.tcpBound.clear();
+    CHECK(judge(nullptr, r, ctx).findings.empty());
+    // a UDP client that sends from a port of its choice is no server
+    auto first = run({{Act::UdpBind, U, at("0.0.0.0", 17901), p}}), second = run({{Act::UdpBind, U, at("0.0.0.0", 21144), p}});
+    CHECK(judge(&first, second, ctx).findings.empty());
+    CHECK(judge(&first, first, ctx).findings.size() == 1);
+    CHECK(judge(nullptr, first, ctx).findings.size() == 1);
+    // binding to an address
+    r = run({{Act::Bind, T, at("8.8.8.8", 80), p}});
+    CHECK(judge(nullptr, r, ctx).findings.empty());
+    ctx.own.insert(at("8.8.8.8", 0));
+    CHECK(judge(nullptr, r, ctx).findings.size() == 1);
+
     // anything unobserved keeps the answer from being "fine"
-    auto r = run({{Act::Connect, T, v6, p}});
+    r = run({{Act::Connect, T, v6, p}});
     r.blind.insert("x");
     CHECK(judge(nullptr, r, ctx).code() == 2);
 
@@ -107,6 +150,17 @@ int main() {
     CHECK(judge(nullptr, r, ctx).code() == 2);
     normal = r;
     CHECK(judge(&normal, r, ctx).code() == 0);
+
+    // reports: names chosen by others stay data
+    Verdict bad1;
+    bad1.findings.push_back({Kind::Literal, "a|b<i>", T, "x\"\\\n\xff%", "why", 1});
+    auto j = json(bad1, "1", &normal, nullptr);
+    CHECK(j.find("\"program\": \"x\\\"\\\\\\u000a?%\"") != std::string::npos);
+    CHECK(j.find("\"exit_code\": 1, \"stopped\": false}, \"without_ipv4\": null") != std::string::npos);
+    auto md = markdown(bad1);
+    CHECK(md.find("a&#124;b&#60;i&#62;") != std::string::npos);
+    auto an = annotations(bad1);
+    CHECK(an.find("%0A") != std::string::npos && an.find("%25") != std::string::npos && an.find('\n') == an.size() - 1);
 
     std::printf("%d failed\n", bad);
     return bad != 0;

@@ -17,11 +17,11 @@ static bool talk(int fd) {
 }
 
 // Resolves with `ask`, then connects to results of family `use` only (0 = any).
-static int client(const char* host, int ask, int use, int type) {
+static int client(const char* host, int ask, int use, int type, const char* port = "7007") {
     addrinfo h{}, *r = nullptr;
     h.ai_family = ask;
     h.ai_socktype = type;
-    if (int e = getaddrinfo(host, "7007", &h, &r)) return std::printf("lookup: %s\n", gai_strerror(e)), 3;
+    if (int e = getaddrinfo(host, port, &h, &r)) return std::printf("lookup: %s\n", gai_strerror(e)), 3;
     for (auto* p = r; p; p = p->ai_next) {
         if (use && p->ai_family != use) continue;
         int fd = socket(p->ai_family, type, 0);
@@ -69,13 +69,33 @@ static int direct(const char* ip, bool mapped) {
 int main(int argc, char** argv) {
     std::string m = argc > 1 ? argv[1] : "", a = argc > 2 ? argv[2] : "";
     if (m == "any") return client(a.c_str(), AF_UNSPEC, 0, SOCK_STREAM);
+    if (m == "local") {  // a service on this machine, at port a
+        int e = client("localhost", AF_UNSPEC, 0, SOCK_STREAM, a.c_str());
+        if (e == 0) std::puts("service answered");
+        return e;
+    }
     if (m == "ask4") return client(a.c_str(), AF_INET, 0, SOCK_STREAM);
     if (m == "use4") return client(a.c_str(), AF_UNSPEC, AF_INET, SOCK_STREAM);
     if (m == "udp-any") return client(a.c_str(), AF_UNSPEC, 0, SOCK_DGRAM);
     if (m == "udp4") return client(a.c_str(), AF_INET, 0, SOCK_DGRAM);
     if (m == "direct") return direct(a.c_str(), false);
     if (m == "mapped") return direct(a.c_str(), true);
+    if (m == "udp-connect") {  // ADDRESS [send]
+        addrinfo h{}, *r = nullptr;
+        h.ai_socktype = SOCK_DGRAM;
+        h.ai_flags = AI_NUMERICHOST;
+        if (getaddrinfo(a.c_str(), "7007", &h, &r)) return 3;
+        int fd = socket(r->ai_family, SOCK_DGRAM, 0);
+        if (connect(fd, r->ai_addr, r->ai_addrlen) == 0 && argc > 3) return write(fd, "x", 1) == 1 ? 0 : 5;
+        return 0;
+    }
     if (m == "listen4") return server(AF_INET, 7008) < 0;
+    if (m == "listen4-config") {  // like servers that resolve their address with AI_ADDRCONFIG
+        addrinfo h{}, *r = nullptr;
+        h.ai_flags = AI_ADDRCONFIG;
+        return getaddrinfo("0.0.0.0", "7008", &h, &r) ? 3 : server(AF_INET, 7008) < 0;
+    }
+    if (m == "listen-any-port") return server(AF_INET, 0) < 0;
     if (m == "listen6") return server(AF_INET6, 7008) < 0;
     if (m == "listen46") return server(AF_INET, 7008) < 0 || server(AF_INET6, 7008) < 0;
     if (m == "serve") return server(AF_INET6, 7008) < 0 ? 1 : (pause(), 0);
