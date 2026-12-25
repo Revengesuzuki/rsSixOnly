@@ -20,6 +20,12 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 - **Multicast and broadcast searches are only mentioned.** They become a finding when the command fails without IPv4 and nothing else explains it. A port opened on an IPv4 multicast address counts like any other port.
 - **The command has a process group of its own unless it runs on a terminal.** Some commands end with `kill 0`, which used to take the report with it.
 - **The terminal shows five findings of one kind for each program.** The JSON report has all of them.
+- **A port counts as open over IPv6 only if it stays open.** Some servers open it for a moment to see whether it is free, and then serve IPv4 alone. The kernel's list of sockets is read ten times a second.
+- **The run has two name servers, one for each protocol.** The IPv6 one comes first. A program that asks only the other one depends on IPv4.
+- **The private link uses 2001:db8 addresses.** With fd00 addresses the C library sorted IPv4 first, so the normal run used IPv4 where a real network with both would use IPv6.
+- **127.0.1.1 stays the address of the machine's own name** if `/etc/hosts` says so. Debian and Ubuntu do.
+- **Ping and other raw packets count only when the command fails without them**, like multicast.
+- **TCP to 255.255.255.255 is a finding.** `inet_addr` returns that address when it is given an IPv6 one.
 - **UDP is not passed on.** In the measurements below no dependency was missed because of it.
 - **The action compiles from `main` and downloads from a version tag.** The download is checked against `release.sha256`, and a failed check falls back to compiling.
 - **No answer is an answer.** If nothing left the machine, or part of the run could not be watched, the exit code is 2.
@@ -32,6 +38,8 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | IPv6 address never looked up | only the A record was requested |
 | IPv6 address known but not tried | the AAAA answer and the IPv4 address that was used |
 | Listens on IPv4 only | the bound address, and no IPv6 listener on that port |
+| Name server asked over IPv4 only | questions to the IPv4 name server and none to the IPv6 one |
+| Destination refuses IPv6 | the server refused IPv6 and accepted IPv4 |
 | Destination has no IPv6 address | the name has an A record and no AAAA record |
 
 ## Parts
@@ -41,12 +49,13 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `sandbox` | the two network namespaces and the seccomp filter |
 | `netlink` | interfaces, addresses and routes |
 | `observer` | turns kernel notifications into events |
+| `ports` | reads which ports are open |
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 25 December 2026, version 0.2.0
+## State on 26 December 2026, version 0.3.0
 
-Working: both runs, the relay for TCP and DNS, all six findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on Linux 6.8 as root and as a normal user, on x86-64 and on an emulated arm64 machine, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
+Working: both runs, the relay for TCP and DNS, all seven findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on Linux 6.8 as root and as a normal user, on x86-64 and on an emulated arm64 machine, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
 ### Not tried: a machine with IPv6 internet access
 
@@ -70,13 +79,31 @@ Both false alarms and misses were measured against a second answer that does not
 | 0.2.0 | Clients not used before | 94 | 0 | 0 |
 | 0.2.0 | Servers not used before | 122 | 1 | 1 |
 | 0.2.0 | Test suites not used before | 30 | 0 | 1 |
+| 0.3.0 | Clients not used before | 205 | 0 | 4 |
+| 0.3.0 | Servers not used before | 181 | 0 | 1 |
+| 0.3.0 | Test suites not used before | 43 | 0 | 0 |
+
+The numbers show what the round found before its fixes. The third round started with the program as it was in 0.2.0. The test suites, and commands that had to be corrected first, ran with later builds.
 
 - The false alarms came from UDP sockets used to find the own address, fixed IPv4 addresses next to fixed IPv6 ones, listeners that exist only for a check at startup, random ports, addresses that cannot be bound, class E addresses and the broadcast address of the private link.
 - The misses were UDP over a connected socket, a server that opens no port at all without IPv4, ports on multicast addresses and a test suite that needs IPv4 multicast.
+- The misses of the third round were a program that failed on its own host name before it got to IPv4, one that read an IPv6 address as 255.255.255.255, one that sends raw packets, one that knows only name servers with an IPv4 address, and a server that opens its port over IPv6 for a moment.
+- The third round also turned up a false alarm, with a command written for it: the first run used IPv4 by preference and left a file behind, and the second run had nothing left to do.
 - One server ended the whole process group and the report with it.
 - All of these are fixed and have a test.
 - 9 of the 122 servers did not start in the emulated machine, and neither did 2 from the first round. They say nothing. Nor do 8 of the 94 clients, which made no connection in this setup.
-- Many test suites end with "could not check", because they talk only to 127.0.0.1.
+- In the third round 10 clients made no connection, and 24 servers did not start or opened a port on 127.0.0.1 only.
+- After the fixes, all 205 clients, the 157 servers that had started and the 16 servers that the second round had left out were run again with 0.3.0. Nothing new came up.
+
+26 of the 43 test suites in the third round ended with "could not check":
+
+| Reason | Suites |
+|---|---|
+| talks only to 127.0.0.1 or ::1 | 16 |
+| uses no network, or imitates it | 6 |
+| listens on ports that change, or fails for reasons of its own | 4 |
+
+The report now says which of these it was. None of them hides a dependency: the same suites did no worse in a plain IPv6-only network.
 
 Next, in this order:
 
@@ -87,11 +114,14 @@ Next, in this order:
 Known gaps:
 
 - A program that connects to a literal 127.0.0.1 through `getaddrinfo` with `AI_ADDRCONFIG` fails without IPv4. The report then says that the failure is not explained.
-- Only TCP and UDP sockets count. Other packets, such as ping, get a note.
+- Ping and other packets without TCP or UDP get a note, unless the command fails without them.
+- A test suite with a flaky test can look as if it failed because of IPv4. The answer is then "could not check".
 
 ## Working without an IPv6 kernel
 
 The end-to-end tests skip themselves (exit 77) when the kernel has no IPv6. A small QEMU machine is enough: a distribution kernel, an initramfs with the 9p, overlay and veth modules, and the host's root mounted read-only under an overlay. Enter it with `switch_root`. After a plain `chroot` the kernel refuses user namespaces.
+
+A user-mode Linux kernel (`make ARCH=um`) also works and runs large programs several times faster. It needs `HOST_FP_SIZE` raised in `arch/x86/um/user-offsets.c` on processors with AMX, stops at the host's limit of open files, and now and then hangs. Restart it after some ten programs. The last test before a release belongs in QEMU.
 
 ## Making a release
 
@@ -101,7 +131,7 @@ The end-to-end tests skip themselves (exit 77) when the kernel has no IPv6. A sm
 4. Write their SHA-256 sums to `release.sha256` and commit it.
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 
-v0.1.0 and v0.2.0 were made this way on 25 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
+v0.1.0, v0.2.0 and v0.3.0 were made this way on 25 and 26 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
 
 ## Schedule
 
