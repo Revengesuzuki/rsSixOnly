@@ -53,7 +53,10 @@ int main() {
     CHECK(m && m->name == "www.example.test" && m->type == dns::kAaaa && !m->response);
     CHECK(dns::question(1, std::string(64, 'a'), dns::kA).empty());
     for (size_t i = 0; i < q.size(); ++i) dns::parse({q.data(), i});  // must not read past the end
+    CHECK(!m->cut);
     auto loop = q;
+    loop[2] |= 2;
+    CHECK(dns::parse(loop)->cut);
     loop[12] = 0xc0;
     loop[13] = 12;
     CHECK(!dns::parse(loop));
@@ -99,6 +102,16 @@ int main() {
     ctx.known["x.test"] = {true, false};
     v = judge(nullptr, run({{Act::Send, U, v4, p}}, true, false), ctx);
     CHECK(v.code() == 1 && v.findings[0].kind == Kind::NoIpv6Address);
+    // the question about IPv6 was asked and nothing useful came back
+    ctx.known["x.test"] = {true, std::nullopt};
+    auto unanswered = run({{Act::Connect, T, v4, p}}, true, false);
+    unanswered.lookups["x.test"].askedAaaa = true;
+    v = judge(nullptr, unanswered, ctx);
+    CHECK(v.code() == 1 && v.findings[0].evidence.find("no usable answer") != std::string::npos);
+    ctx.known["x.test"] = {true, true};
+    v = judge(nullptr, unanswered, ctx);
+    CHECK(v.code() == 2 && v.unchecked[0].find("did not reach") != std::string::npos);
+    ctx.known["x.test"] = {true, false};
     // seen only while IPv4 worked
     auto normal = run({{Act::Connect, T, v4, p}});
     v = judge(&normal, run({}, false, true), ctx);
@@ -217,6 +230,35 @@ int main() {
     CHECK(judge(nullptr, r, ctx).code() == 2);
     normal = r;
     CHECK(judge(&normal, r, ctx).code() == 0);
+
+    {
+        // 127.0.0.1 is out of reach without another IPv4 address
+        const Addr db = at("127.0.0.1", 5432);
+        auto with4 = run({{Act::Connect, T, db, p}, {Act::Connect, T, at("127.0.0.1", 40001), p}});
+        auto spare = run({{Act::Connect, T, db, p}, {Act::Connect, T, at("127.0.0.1", 40002), p}});
+        auto r = run({{Act::Connect, T, at("127.0.0.1", 40003), p}});
+        r.exitCode = 1;
+        v = judge(&with4, r, ctx);
+        CHECK(v.code() == 2 && v.unexplained);
+        CHECK(judge(&with4, r, ctx, &spare).findings.empty());  // nobody asked for the machine's addresses
+        r.askedOwn.insert(p);
+        v = judge(&with4, r, ctx, &spare);
+        CHECK(v.findings.size() == 1 && v.findings[0].kind == Kind::Loopback && v.findings[0].target == "127.0.0.1:5432" && !v.unexplained);
+        spare.exitCode = 1;
+        CHECK(judge(&with4, r, ctx, &spare).findings.empty());
+        // the same with a port that changes
+        with4 = run({{Act::Connect, T, at("127.0.0.1", 40001), p}});
+        spare = run({{Act::Connect, T, at("127.0.0.1", 40002), p}});
+        r.events.clear();
+        v = judge(&with4, r, ctx, &spare);
+        CHECK(v.findings.size() == 1 && v.findings[0].target == "127.0.0.1");
+        // it ended by itself with IPv4 and hangs without
+        r = run({{Act::Connect, T, v6, p}});
+        r.stopped = true;
+        v = judge(&with4, r, ctx);
+        CHECK(v.code() == 2 && v.unchecked[0].find("had to be stopped") != std::string::npos);
+        CHECK(judge(&r, r, ctx).code() == 0);
+    }
 
     // reports: names chosen by others stay data
     Verdict bad1;

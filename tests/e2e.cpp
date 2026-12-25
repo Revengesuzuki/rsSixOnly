@@ -5,9 +5,11 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sched.h>
+#include <signal.h>
 #include <sys/mount.h>
-#include <sys/stat.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -15,6 +17,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,34 +40,64 @@ static int bound(int type, uint16_t& port, const char* ip = "127.0.0.1") {
     return fd;
 }
 
-static void dnsServer(int fd) {
-    const std::map<std::pair<std::string, int>, std::string> zone{
+static std::vector<uint8_t> dnsAnswer(std::span<const uint8_t> packet) {
+    static const std::map<std::pair<std::string, int>, std::string> zone{
         {{"dual.test", 1}, "198.51.100.7"}, {{"dual.test", 28}, "2001:db8:5::7"},
         {{"four.test", 1}, "198.51.100.8"}, {{"six.test", 28}, "2001:db8:5::9"},
         {{"real.test", 1}, "198.51.100.17"}, {{"real.test", 28}, "2001:db8:5::17"},
         {{"closed.test", 1}, "198.51.100.17"}, {{"closed.test", 28}, "2001:db8:5::18"},
-        {{"silent.test", 1}, "198.51.100.17"}, {{"silent.test", 28}, "2001:db8:5::19"}};
+        {{"silent.test", 1}, "198.51.100.17"}, {{"silent.test", 28}, "2001:db8:5::19"},
+        {{"broken.test", 1}, "198.51.100.9"}, {{"long.test", 1}, "198.51.100.10"}};
+    auto q = six::dns::parse(packet);
+    if (!q) return {};
+    auto r = six::dns::question(q->id, q->name, q->type);
+    r[2] = 0x81;
+    r[3] = 0x80;
+    if (auto it = zone.find({q->name, q->type}); it != zone.end()) {
+        auto a = *Addr::parse(it->second);
+        uint8_t len = a.v6 ? 16 : 4;
+        r[7] = 1;
+        for (int x : {0xc0, 12, 0, int(q->type), 0, 1, 0, 0, 0, 60, 0, int(len)}) r.push_back(uint8_t(x));
+        r.insert(r.end(), a.ip.begin(), a.ip.begin() + len);
+    } else if (!q->name.ends_with(".test")) {
+        r[3] |= 3;
+    } else if (q->name == "broken.test") {
+        r[3] |= 2;  // SERVFAIL
+    } else if (q->name == "long.test") {
+        r[2] |= 2;  // does not fit
+    }
+    return r;
+}
+
+static void dnsServer(int fd) {
     for (;;) {
         uint8_t b[1500];
         sockaddr_storage p;
         socklen_t pl = sizeof p;
         ssize_t n = recvfrom(fd, b, sizeof b, 0, reinterpret_cast<sockaddr*>(&p), &pl);
-        if (n < 12) continue;
-        auto q = six::dns::parse({b, size_t(n)});
-        if (!q) continue;
-        auto r = six::dns::question(q->id, q->name, q->type);
-        r[2] = 0x81;
-        r[3] = 0x80;
-        if (auto it = zone.find({q->name, q->type}); it != zone.end()) {
-            auto a = *Addr::parse(it->second);
-            uint8_t len = a.v6 ? 16 : 4;
-            r[7] = 1;
-            for (int x : {0xc0, 12, 0, int(q->type), 0, 1, 0, 0, 0, 60, 0, int(len)}) r.push_back(uint8_t(x));
-            r.insert(r.end(), a.ip.begin(), a.ip.begin() + len);
-        } else if (!q->name.ends_with(".test")) {
-            r[3] |= 3;
+        if (n <= 0) continue;
+        auto r = dnsAnswer({b, size_t(n)});
+        if (!r.empty()) sendto(fd, r.data(), r.size(), 0, reinterpret_cast<sockaddr*>(&p), pl);
+    }
+}
+
+// Waits for two questions and sends both answers in one piece.
+static void dnsOverTcp(int fd) {
+    for (;;) {
+        int c = accept(fd, nullptr, nullptr);
+        std::vector<uint8_t> out;
+        for (int i = 0; i < 2; ++i) {
+            uint8_t l[2], b[1500];
+            if (recv(c, l, 2, MSG_WAITALL) != 2) break;
+            size_t n = std::min<size_t>(sizeof b, size_t(l[0] << 8 | l[1]));
+            if (recv(c, b, n, MSG_WAITALL) != ssize_t(n)) break;
+            auto r = dnsAnswer({b, n});
+            out.push_back(uint8_t(r.size() >> 8));
+            out.push_back(uint8_t(r.size()));
+            out.insert(out.end(), r.begin(), r.end());
         }
-        sendto(fd, r.data(), r.size(), 0, reinterpret_cast<sockaddr*>(&p), pl);
+        (void)!send(c, out.data(), out.size(), MSG_NOSIGNAL);
+        close(c);
     }
 }
 
@@ -85,7 +118,8 @@ struct Result {
     std::string out;
 };
 
-static Result run(std::vector<std::string> args) {
+// Sends sig to the program each time the command says that it is ready.
+static Result run(std::vector<std::string> args, int sig) {
     int p[2];
     if (pipe(p)) return {-1, ""};
     pid_t pid = fork();
@@ -97,6 +131,11 @@ static Result run(std::vector<std::string> args) {
         close(p[0]);
         close(p[1]);
         unsetenv("GITHUB_ACTIONS");
+        signal(SIGINT, SIG_DFL);
+        rlimit l;
+        getrlimit(RLIMIT_NOFILE, &l);
+        l.rlim_cur = 256;  // see "many"
+        setrlimit(RLIMIT_NOFILE, &l);
         std::vector<char*> v;
         for (auto& a : args) v.push_back(a.data());
         v.push_back(nullptr);
@@ -106,7 +145,11 @@ static Result run(std::vector<std::string> args) {
     close(p[1]);
     Result r{};
     char b[4096];
-    for (ssize_t n; (n = read(p[0], b, sizeof b)) > 0;) r.out.append(b, size_t(n));
+    for (ssize_t n; (n = read(p[0], b, sizeof b)) > 0;) {
+        size_t old = r.out.size();
+        r.out.append(b, size_t(n));
+        if (sig && r.out.find("ready", old) != std::string::npos) kill(pid, sig);
+    }
     close(p[0]);
     int st;
     waitpid(pid, &st, 0);
@@ -146,6 +189,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 3; ++i) (void)!connect(socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), reinterpret_cast<sockaddr*>(&ss), n);
     }
     std::thread(dnsServer, bound(SOCK_DGRAM, dnsPort)).detach();
+    std::thread(dnsOverTcp, bound(SOCK_STREAM, dnsPort)).detach();
     std::thread(echoServer, bound(SOCK_STREAM, echoPort)).detach();
     std::string dns = "127.0.0.1:" + std::to_string(dnsPort), echoOnly = std::to_string(echoPort), echo = "127.0.0.1:" + echoOnly;
 
@@ -153,6 +197,7 @@ int main(int argc, char** argv) {
         std::vector<std::string> options, command;
         int code;
         std::string has, hasNot;
+        int sig = 0;
     };
     const std::string none = "IPv4 dependenc", kFine = "no IPv4 dependency";
     std::vector<Case> cases{
@@ -162,6 +207,12 @@ int main(int argc, char** argv) {
         {{}, {"ask4", "dual.test"}, 1, "never looked up: dual.test:7007", "fails in the normal run"},
         {{}, {"use4", "dual.test"}, 1, "known but not tried: dual.test:7007", "fails in the normal run"},
         {{}, {"any", "four.test"}, 1, "no IPv6 address: four.test:7007", ""},
+        {{}, {"tcp-dns", "dual.test"}, 0, kFine, "fails in the normal run"},
+        {{}, {"any", "broken.test"}, 1, "no usable answer about an AAAA record", "has no AAAA"},
+        {{}, {"ask4", "long.test"}, 1, "never looked up: long.test:7007", "has no AAAA"},
+        {{}, {"many", "dual.test"}, 0, kFine, "fails in the normal run"},
+        {{}, {"bad-socket"}, 0, kFine, ""},
+        {{}, {"killed"}, 0, kFine, ""},
         {{"--ignore", "four.test"}, {"any", "four.test"}, 2, "could not check", "Destination has"},
         {{"--ignore", ":7007"}, {"ask4", "dual.test"}, 2, "could not check", "never looked up"},
         {{}, {"udp4", "dual.test"}, 1, "never looked up: dual.test:7007 (udp)", ""},
@@ -181,6 +232,11 @@ int main(int argc, char** argv) {
         {{}, {"listen6"}, 0, kFine, ""},
         {{}, {"listen46"}, 0, kFine, ""},
         {{"--for", "1"}, {"serve"}, 0, kFine, "failed"},
+        {{}, {"serve"}, 0, kFine, "failed", SIGINT},
+        {{}, {"serve"}, 2, "interrupted", "run without IPv4", SIGTERM},
+        {{"--for", "3"}, {"hang6"}, 2, "had to be stopped only without IPv4", ""},
+        {{}, {"addrconfig"}, 1, "only with another IPv4 address: 127.0.0.1:7008 (tcp)", "fails in the normal run"},
+        {{}, {"own-address"}, 2, "it may look for an address of its own", "Files that"},
         {{}, {"loopback"}, 2, "only talked to this machine itself", ""},
         {{}, {"names"}, 2, "nothing to check", "only without IPv4"},
         {{}, {"nothing"}, 2, "neither TCP nor UDP", ""},
@@ -216,7 +272,7 @@ int main(int argc, char** argv) {
         a.insert(a.end(), c.options.begin(), c.options.end());
         a.insert(a.end(), {"--", probe});
         a.insert(a.end(), c.command.begin(), c.command.end());
-        auto r = run(a);
+        auto r = run(a, c.sig);
         bool ok = r.code == c.code && r.out.find(c.has) != std::string::npos && (c.hasNot.empty() || r.out.find(c.hasNot) == std::string::npos);
         std::string label;
         for (auto& s : c.options) label += s + " ";
