@@ -34,12 +34,34 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
+## State on 25 December 2026
+
+Working: both runs, the relay for TCP and DNS, all five findings, the action, unit and end-to-end tests. The end-to-end tests pass as root and as a normal user on Linux 6.8. On a GitHub runner without IPv6 of its own, a client reached a public site through the relay.
+
+Next, in this order:
+
+1. Reach services on the host's 127.0.0.1, for example a database that CI starts (`--host-port PORT`).
+2. A machine-readable report (`--json FILE`) and a summary on the workflow page.
+3. Measure false alarms on at least 20 projects. Run each program itself as well as its tests.
+4. Pass UDP on, if the measurements show that it is missed.
+5. arm64: build and run the tests once.
+6. Releases with a static binary, so the action does not have to compile.
+
+Known gaps:
+
+- A program that connects to a literal 127.0.0.1 through `getaddrinfo` with `AI_ADDRCONFIG` fails without IPv4. The report then says that the failure is not explained.
+- Only TCP and UDP sockets count.
+
+## Working without an IPv6 kernel
+
+The end-to-end tests skip themselves (exit 77) when the kernel has no IPv6. A small QEMU machine is enough: a distribution kernel, an initramfs with the 9p, overlay and veth modules, and the host's root mounted read-only under an overlay. Enter it with `switch_root`. After a plain `chroot` the kernel refuses user namespaces.
+
 ## Schedule
 
 | Until | Work |
 |---|---|
 | 10 January 2027 | first working version: command line, tests, GitHub Action |
-| 20 January 2027 | false alarms measured on at least 20 projects, access to services on the host, a machine-readable report |
+| 20 January 2027 | the list above |
 | 23 January 2027 | fixes only, final version |
 
-Not planned: Windows, macOS, passing UDP on.
+Not planned: Windows and macOS.
