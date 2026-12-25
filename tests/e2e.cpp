@@ -185,7 +185,8 @@ int main(int argc, char** argv) {
         cases.push_back({{}, {"any", "real.test"}, 0, kFine, "note:"});
         cases.push_back({{}, {"ask4", "real.test"}, 1, "never looked up: real.test:7007", "fails in the normal run"});
         cases.push_back({{}, {"any", "closed.test"}, 1, "refuses IPv6: closed.test:7007", "note:"});
-        cases.push_back({{}, {"raw"}, 2, "probe sent packets without TCP or UDP", "used directly"});
+        if (!getenv("SUDO_UID"))  // under sudo the command is not root and may not do this
+            cases.push_back({{}, {"raw"}, 2, "probe sent packets without TCP or UDP", "used directly"});
         cases.push_back({{}, {"any", "silent.test"}, 0, "used the IPv4 address", "fails in the normal run"});
     }
     int bad = 0;
