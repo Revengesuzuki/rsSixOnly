@@ -112,7 +112,7 @@ struct Judge {
             }
             if (alsoFixedIpv6(r, e)) return;
             auto h = ctx.hostsFile.find(e.addr.host());
-            add(Kind::Literal, e.addr.text(), e,
+            add(Kind::Literal, e.addr.port ? e.addr.text() : e.addr.ipText(), e,
                 (h != ctx.hostsFile.end() ? "The address comes from /etc/hosts (" + h->second + ")."
                                           : "No DNS answer in this run contained this address.") + tail, n);
             return;
@@ -121,7 +121,7 @@ struct Judge {
             if (ignored(name, e.addr.port) || triedIpv6(r, name, e) || addressCheck(r, name, e)) return;
         auto& name = names.front();
         auto& l = r.lookups.at(name);
-        std::string target = name + ":" + std::to_string(e.addr.port);
+        std::string target = e.addr.port ? name + ":" + std::to_string(e.addr.port) : name;
         Known k;
         if (auto it = ctx.known.find(name); it != ctx.known.end()) k = it->second;
         if (!l.aaaa.empty()) {
@@ -160,13 +160,41 @@ struct Judge {
             notes.insert(e.who + " searched the local network with IPv4 " + how + " only, port " + std::to_string(e.addr.port) + ". Not counted.");
     }
 
+    // The system lists a name server with an IPv6 address first, and one with an
+    // IPv4 address that is silent without IPv4.
+    void nameServers(const Run& r) {
+        auto asked = [&](const Event& e, const char* ip) { return outbound(e) && e.addr == *Addr::parse(ip, 53); };
+        for (auto& [e, n] : r.events)
+            if (asked(e, kGate4) && !ignored(e.addr.ipText(), 53) &&
+                std::ranges::none_of(r.events, [&](auto& p) { return p.first.who == e.who && asked(p.first, kGate6); }))
+                add(Kind::NameServer, "port 53", e, "/etc/resolv.conf also had a name server with an IPv6 address, and the program did not ask it.", n);
+    }
+
+    // Ping and the like. They only count when the command fails without them.
+    void otherPackets(const Run* normal, const Run& r, bool unexplained) {
+        auto other = [](const Event& e) { return e.proto == Proto::Other && outbound(e) && outside(e.addr); };
+        bool again = std::ranges::any_of(r.events, [&](auto& p) { return other(p.first); });
+        const Run& run = again || !normal ? r : *normal;
+        for (auto& [e, n] : run.events) {
+            if (!other(e)) continue;
+            if (unexplained && !e.addr.v6) contact(run, e, n, !again);
+            else notes.insert(e.who + " sent packets without TCP or UDP, as ping does. Those are not checked.");
+        }
+    }
+
     // Reports what r opened on IPv4 only. The other run helps to tell a service,
     // which has the same port each time, from test servers, checks at startup and
     // UDP clients that choose where they send from.
     void listeners(const Run& r, const Run* other, bool fromNormal) {
-        std::set<std::pair<Proto, uint16_t>> six;
-        for (auto& [e, n] : r.events)
-            if (server(e) && e.addr.v6) six.emplace(e.proto, e.addr.port), v.seen6 += fromNormal ? 0 : n;
+        std::set<std::pair<Proto, uint16_t>> six, brief;
+        for (auto& [e, n] : r.events) {
+            if (!server(e) || !e.addr.v6) continue;
+            // Some servers open a port over IPv6 only to see whether it is free.
+            std::pair port{e.proto, e.addr.port};
+            auto it = r.open.find(port);
+            if (it != r.open.end() && it->second.v4 >= 5 && it->second.both * 2 < it->second.v4) brief.insert(port);
+            else six.insert(port), v.seen6 += fromNormal ? 0 : n;
+        }
         for (auto& [e, n] : r.events) {
             if (!server(e) || e.addr.v6 || six.contains({e.proto, e.addr.port}) || ignored(e.addr.ipText(), e.addr.port)) continue;
             // A run that ended before any port was open says nothing about ports.
@@ -174,14 +202,14 @@ struct Judge {
             if (fromNormal && !none) continue;
             if (asked(r, e) && (none || asked(*other, e)))
                 add(Kind::Listener, "port " + std::to_string(e.addr.port), e,
-                    "Bound to " + e.addr.ipText() + ", and nothing listened on the same port over IPv6." +
+                    "Bound to " + e.addr.ipText() + (brief.contains({e.proto, e.addr.port}) ? ", and the same port did not stay open over IPv6." : ", and nothing listened on the same port over IPv6.") +
                         (fromNormal ? " Seen in the normal run; without IPv4 the program opened no port." : ""), n);
             else if (e.proto == Proto::Tcp)
                 notes.insert(e.who + " listened on IPv4 only, on a port that is different in each run. Not counted.");
         }
     }
     static bool server(const Event& e) {
-        return (e.act == Act::Listen || e.act == Act::UdpBind) && (e.addr.scope() == Scope::Any || e.addr.scope() == Scope::Inside || e.addr.scope() == Scope::Multicast);
+        return (e.act == Act::Listen || e.act == Act::UdpBind) && e.addr.reachable();
     }
     // Was this port asked for by number?
     static bool asked(const Run& r, const Event& e) {
@@ -199,6 +227,7 @@ const char* title(Kind k) {
         case Kind::AaaaIgnored: return "IPv6 address known but not tried";
         case Kind::Listener: return "Listens on IPv4 only";
         case Kind::Refused: return "Destination refuses IPv6";
+        case Kind::NameServer: return "Name server asked over IPv4 only";
         case Kind::NoIpv6Address: return "Destination has no IPv6 address";
     }
     return "";
@@ -215,12 +244,18 @@ std::set<std::string> namesToCheck(const Run* normal, const Run& sixOnly) {
 
 Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
     Judge j{ctx, normal, {}, {}, {}};
+    if (!r.started) {
+        j.v.unchecked.push_back("The command could not be started.");
+        return std::move(j.v);
+    }
     for (auto& [e, n] : r.events) {
         if (e.act == Act::Bind && !e.addr.v6 && outside(e.addr) && !j.ignored(e.addr.ipText(), e.addr.port)) {
             if (ctx.own.contains(e.addr.host())) j.add(Kind::Literal, e.addr.ipText(), e, "The program tried to bind to this address.", n);
             else j.notes.insert("The program tried to bind to " + e.addr.ipText() + ". This machine has no such address, so that fails with IPv4 as well.");
         }
-        if (!outbound(e) || !outside(e.addr)) continue;
+        if (e.act == Act::Connect && e.proto == Proto::Tcp && e.addr.scope() == Scope::Broadcast && !j.ignored(e.addr.ipText(), e.addr.port))
+            j.add(Kind::Literal, e.addr.text(), e, "Programs get this address when they could not read an address, for example an IPv6 one.", n);
+        if (!outbound(e) || !outside(e.addr) || e.proto == Proto::Other) continue;
         if (e.addr.v6)
             // A UDP connect alone is an address check, not traffic.
             j.v.seen6 += e.proto == Proto::Udp && e.act == Act::Connect && !r.udpArrived.contains(e.addr) ? 0 : n,
@@ -230,17 +265,19 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
     }
     if (normal)
         for (auto& [e, n] : normal->events) {
-            if (!outbound(e) || !outside(e.addr) || e.addr.v6) continue;
-            if (e.proto == Proto::Udp && e.act == Act::Connect) continue;
+            if (!outbound(e) || !outside(e.addr) || e.addr.v6 || e.proto == Proto::Other) continue;
             auto names = namesOf(*normal, e.addr);
+            if (j.sendsNothing(e, names)) continue;
             bool again = names.empty() ? std::ranges::any_of(r.events, [&](auto& p) { return outbound(p.first) && p.first.addr == e.addr; })
                                        : std::ranges::any_of(names, [&](auto& s) { return touched(r, s); });
             if (!again) j.contact(*normal, e, n, true);
         }
+    j.nameServers(r);
     bool fails = normal && normal->exitCode == 0 && r.exitCode != 0 && !r.stopped;
     bool unexplained = fails && j.v.findings.empty();
     const Run& full = normal ? *normal : r;
     for (auto& [e, n] : full.events) j.group(full, e, n, unexplained);
+    j.otherPackets(normal, r, unexplained);
     j.listeners(r, normal, false);
     if (normal) j.listeners(*normal, &r, true);
 
@@ -253,8 +290,26 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx) {
     }
     for (auto& s : r.blind) j.v.unchecked.push_back(s);
     if (j.v.findings.empty()) {
-        if (j.v.seen6 == 0)
-            j.v.unchecked.push_back("The command opened no connection beyond this machine and no server port, so there was nothing to check.");
+        auto network = [](const Run& run) {
+            return std::ranges::any_of(run.events, [](auto& p) {
+                auto& e = p.first;
+                return e.proto != Proto::Other && ((outbound(e) && outside(e.addr)) || Judge::server(e));
+            });
+        };
+        if (normal && network(*normal) && !network(r)) {
+            if (!fails) j.v.unchecked.push_back("Only the normal run used the network. Files that it left behind may have kept the second run from doing the same.");
+        } else if (j.v.seen6 == 0) {
+            bool any = false, beyond = false;
+            for (auto* run : {normal, &r}) {
+                if (!run) continue;
+                any |= !run->events.empty() || !run->lookups.empty();
+                beyond |= !run->lookups.empty() || std::ranges::any_of(run->events, [](auto& p) { return p.first.addr.scope() != Scope::Loopback; });
+            }
+            j.v.unchecked.push_back(std::string(!any      ? "The command used neither TCP nor UDP"
+                                                : !beyond ? "The command only talked to this machine itself, which works without IPv4 as well"
+                                                          : "The command opened no connection beyond this machine and no server port") +
+                                    ", so there was nothing to check.");
+        }
         if (fails)
             j.v.unchecked.push_back("The command failed (exit " + std::to_string(r.exitCode) +
                                     ") only without IPv4, and no IPv4 use was seen that explains it. Files that the first run left behind can also cause this.");

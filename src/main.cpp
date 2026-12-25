@@ -109,7 +109,9 @@ public:
         dir_ = t;
         chmod(t, 0755);
         std::ofstream r(resolv());
-        r << "nameserver " << kGate6 << "\n";
+        // The IPv4 one never answers without IPv4. A program that asks nobody
+        // else depends on it.
+        r << "nameserver " << kGate6 << "\nnameserver " << kGate4 << "\n";
         std::ifstream f("/etc/resolv.conf");
         for (std::string line; std::getline(f, line);)
             if (line.starts_with("search") || line.starts_with("domain") || line.starts_with("options")) r << line << "\n";
@@ -120,23 +122,28 @@ public:
             for (std::string line; std::getline(n, line);) w << (line.starts_with("hosts:") ? "hosts: files dns" : line) << "\n";
         }
     }
-    // The machine's own name has to lead to an address that exists inside the run.
-    std::string hosts(bool ipv4) {
+    // The machine's own name has to lead to an address that exists inside the
+    // run. 127.0.1.1, which Debian and Ubuntu use, does.
+    std::string hosts(bool ipv4, bool loopback4) {
         char own[256] = {};
         std::ifstream f("/etc/hosts");
         if (!f || gethostname(own, sizeof own - 1) != 0) return "";
         std::ofstream w(dir_ + "/hosts");
+        bool kept = false;
         for (std::string line; std::getline(f, line);) {
             std::istringstream in(line.substr(0, line.find('#')));
             std::string ip, name, rest;
             in >> ip;
-            while (in >> name)
-                if (name != own || name == "localhost") rest += " " + name;
+            bool stays = loopback4 && ip.starts_with("127.");
+            while (in >> name) {
+                if (name == own && stays) kept = true;
+                if (name != own || stays || name == "localhost") rest += " " + name;
+            }
             if (!rest.empty()) w << ip << rest << "\n";
         }
         if (std::string(own) != "localhost") {
             w << kApp6 << " " << own << "\n";
-            if (ipv4) w << kApp4 << " " << own << "\n";
+            if (ipv4 && !kept) w << kApp4 << " " << own << "\n";
         }
         return dir_ + "/hosts";
     }
@@ -254,14 +261,14 @@ int real(int argc, char** argv, Output& out) {
     if (!once) {
         std::cerr << "rssixonly: normal run\n";
         o.sandbox.ipv4 = true;
-        o.sandbox.hosts = files.hosts(true);
+        o.sandbox.hosts = files.hosts(true, true);
         normal = runCommand(o);
         if (normal->exitCode != 0 && !normal->stopped)
             std::cerr << "rssixonly: the command already fails in the normal run (exit " << normal->exitCode << ")\n";
     }
     std::cerr << "rssixonly: run without IPv4\n";
     o.sandbox.ipv4 = false;
-    o.sandbox.hosts = files.hosts(false);
+    o.sandbox.hosts = files.hosts(false, loopback4);
     o.sandbox.loopback4 = loopback4;
     Run six = runCommand(o);
 
@@ -275,8 +282,6 @@ int real(int argc, char** argv, Output& out) {
         ctx.known[name] = k;
     }
     Verdict v = judge(n, six, ctx);
-    if (six.exitCode == 126 || six.exitCode == 127)
-        v.unchecked.insert(v.unchecked.begin(), "The command could not be started.");
     std::fflush(stdout);
     print(std::cerr, v);
     out.write(v, n, &six);

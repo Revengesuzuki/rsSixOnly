@@ -91,7 +91,7 @@ void Observer::record(Act act, int tgid, int sock, const Addr& given) {
     Addr a = given;
     Proto proto = protoOf(fd.get());
     if (proto == Proto::Other) {
-        if (act == Act::Connect || act == Act::Send) run_.relayNotes.insert(who(tgid) + " sent packets without TCP or UDP, as ping does. Those are not checked.");
+        if (act == Act::Connect || act == Act::Send) run_.events[{act, proto, a.host(), who(tgid)}]++;  // no real port
         return;
     }
     if (act == Act::Listen) {

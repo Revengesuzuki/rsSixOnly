@@ -26,16 +26,23 @@ struct Lookup {
     std::set<Addr> a, aaaa;
 };
 
+// How often a port was found open over IPv4, and over IPv6 at the same time.
+struct Seen {
+    int v4 = 0, both = 0;
+};
+
 // Everything one run of the command showed.
 struct Run {
     std::map<Event, int> events;
     std::map<std::string, Lookup> lookups;
     std::set<uint16_t> tcpBound;  // ports asked for by number
+    std::map<std::pair<Proto, uint16_t>, Seen> open;
     std::set<Addr> udpArrived;    // destinations that really got a datagram
     std::set<Addr> refused6;      // refused the relay over IPv6, answered over IPv4
     std::set<std::string> blind;  // reasons why part of the run was not observed
     std::set<std::string> relayNotes;
     int exitCode = -1;
+    bool started = true;          // false: there was no such command
     bool stopped = false;         // ended by --for
 };
 
@@ -44,7 +51,7 @@ struct Known {
     std::optional<bool> hasA, hasAaaa;
 };
 
-enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address, Refused };
+enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address, Refused, NameServer };
 
 struct Finding {
     Kind kind;

@@ -25,9 +25,8 @@
 #include "netlink.hpp"
 
 namespace six {
-namespace {
 
-enum class Tag : int { Socket, Signal, Notify, HostPort, Reply, Exit, Failed };
+enum class Tag : int { Socket, Signal, Notify, HostPort, Table, Reply, NoStart, Exit, Failed };
 
 struct Packet {
     Tag tag{};
@@ -35,6 +34,8 @@ struct Packet {
     Addr addr{};
     char text[200] = {};
 };
+
+namespace {
 
 bool sendPacket(int s, const Packet& p, int fd = -1) {
     iovec io{const_cast<Packet*>(&p), sizeof p};
@@ -252,6 +253,10 @@ Fd boundSocket(int type, const Addr& a) {
             Fd s = boundSocket(SOCK_STREAM, a);
             if (!s || !sendPacket(ctl, {Tag::HostPort, 0, a, {}}, s.get())) failErrno("listening on " + a.text());
         }
+        for (int i = 0; i < 4; ++i) {
+            Fd t(open(("/proc/self/net/" + std::string(kTableNames[i])).c_str(), O_RDONLY | O_CLOEXEC));
+            if (!t || !sendPacket(ctl, {Tag::Table, i, {}, {}}, t.get())) failErrno("reading the list of sockets");
+        }
         overlay(o.resolvConf, "/etc/resolv.conf");
         overlay(o.nsswitch, "/etc/nsswitch.conf");
         overlay(o.hosts, "/etc/hosts");
@@ -272,8 +277,10 @@ Fd boundSocket(int type, const Addr& a) {
     argv.push_back(nullptr);
     signal(SIGPIPE, SIG_DFL);
     execvp(argv[0], argv.data());
-    std::fprintf(stderr, "rssixonly: cannot run %s: %s\n", argv[0], std::strerror(errno));
-    _exit(errno == ENOENT ? 127 : 126);
+    int err = errno;
+    sendPacket(ctl, {Tag::NoStart, err, {}, {}});
+    std::fprintf(stderr, "rssixonly: cannot run %s: %s\n", argv[0], std::strerror(err));
+    _exit(err == ENOENT ? 127 : 126);
 }
 
 void serveSocket(int ctl, const Packet& q) {
@@ -390,7 +397,10 @@ Sandbox::Sandbox(const Options& o) {
     theirs.reset();
     Packet p;
     bool got;
-    while ((got = recvPacket(ctl_.get(), p, &notify_)) && p.tag == Tag::HostPort) hostSockets_.emplace_back(p.addr, std::move(notify_));
+    while ((got = recvPacket(ctl_.get(), p, &notify_)) && (p.tag == Tag::HostPort || p.tag == Tag::Table)) {
+        if (p.tag == Tag::Table) tables_[size_t(p.value)] = std::move(notify_);
+        else hostSockets_.emplace_back(p.addr, std::move(notify_));
+    }
     if (!got || p.tag != Tag::Notify || !notify_) {
         ctl_.reset();
         waitpid(helper_, nullptr, 0);
@@ -411,9 +421,14 @@ Fd Sandbox::outsideSocket(int type, const Addr& a) {
         Packet p;
         Fd fd;
         if (!recvPacket(ctl_.get(), p, &fd)) return {};
-        if (p.tag == Tag::Exit) exit_ = p.value;  // crossed with our request
+        note(p);  // crossed with our request
         if (p.tag == Tag::Reply) return fd;
     }
+}
+
+void Sandbox::note(const Packet& p) {
+    if (p.tag == Tag::Exit) exit_ = p.value;
+    if (p.tag == Tag::NoStart) started_ = false;
 }
 
 bool Sandbox::readExit(int& code) {
@@ -422,8 +437,8 @@ bool Sandbox::readExit(int& code) {
         Packet p;
         if (poll(&pf, 1, 0) <= 0) return false;
         if (!recvPacket(ctl_.get(), p)) exit_ = 125;
-        else if (p.tag == Tag::Exit) exit_ = p.value;
-        else return false;
+        else note(p);
+        if (exit_ < 0) return false;
     }
     code = exit_;
     return true;

@@ -6,7 +6,7 @@
 namespace six {
 namespace {
 
-const char* protoName(Proto p) { return p == Proto::Udp ? "udp" : "tcp"; }
+const char* protoName(Proto p) { return p == Proto::Udp ? "udp" : p == Proto::Tcp ? "tcp" : "other"; }
 
 const char* id(Kind k) {
     switch (k) {
@@ -16,6 +16,7 @@ const char* id(Kind k) {
         case Kind::Listener: return "listens-on-ipv4-only";
         case Kind::NoIpv6Address: return "destination-without-ipv6";
         case Kind::Refused: return "destination-refuses-ipv6";
+        case Kind::NameServer: return "name-server-over-ipv4-only";
     }
     return "";
 }

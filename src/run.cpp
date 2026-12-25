@@ -25,10 +25,11 @@ Run runCommand(const RunOptions& o) {
     int code = -1;
     loop.watch(box.control(), EPOLLIN, [&](uint32_t) { box.readExit(code); });
 
-    auto start = Clock::now();
+    auto start = Clock::now(), looked = start;
     int sent = 0;
     while (!box.readExit(code)) {
-        loop.turn(200);
+        loop.turn(100);
+        if (auto now = Clock::now(); now - looked >= std::chrono::milliseconds(100)) looked = now, lookAtPorts(box.tables(), run);
         relay.tick();
         if (o.stopAfter > 0) {
             auto over = std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - start).count() - o.stopAfter;
@@ -44,6 +45,7 @@ Run runCommand(const RunOptions& o) {
     }
     loop.drop(box.notifyFd());
     run.exitCode = code;
+    run.started = box.started();
     return run;
 }
 

@@ -87,6 +87,7 @@ struct Relay::Pipe {
 
 Relay::Relay(Loop& loop, Sandbox& box, const RunOptions& o, Run& run) : loop_(loop), box_(box), o_(o), run_(run) {
     openDns(*Addr::parse(kGate6, 53));
+    if (o_.sandbox.ipv4) openDns(*Addr::parse(kGate4, 53));
     for (auto& [a, fd] : box_.hostSockets()) {
         loop_.watch(fd.get(), EPOLLIN, [this, n = fd.get(), to = a](uint32_t) { accept(n, to); });
         sockets_[{Proto::Tcp, a}] = std::move(fd);

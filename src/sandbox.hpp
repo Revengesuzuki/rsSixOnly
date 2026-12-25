@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "addr.hpp"
+#include "ports.hpp"
 #include "util.hpp"
 
 namespace six {
@@ -31,17 +32,24 @@ public:
     int control() const { return ctl_.get(); }
     // A socket in the outside namespace bound to a, listening if it is TCP.
     Fd outsideSocket(int type, const Addr& a);
+    // Where the kernel lists the sockets of the command.
+    const SocketTables& tables() const { return tables_; }
     // The listening sockets for hostPorts, in the namespace of the command.
     std::vector<std::pair<Addr, Fd>>& hostSockets() { return hostSockets_; }
     // Reads the exit message. Returns false if it was something else.
     bool readExit(int& code);
+    // False if the command does not exist or may not be run.
+    bool started() const { return started_; }
     void signalCommand(int sig);
 
 private:
+    void note(const struct Packet& p);
     Fd ctl_, notify_;
     std::vector<std::pair<Addr, Fd>> hostSockets_;
+    SocketTables tables_;
     pid_t helper_ = -1;
     int exit_ = -1;
+    bool started_ = true;
 };
 
 }  // namespace six

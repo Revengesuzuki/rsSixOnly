@@ -24,15 +24,18 @@ struct Addr {
 
     socklen_t to(sockaddr_storage& ss) const;
     Scope scope() const;
+    // Whether a server on this address can be reached from outside.
+    bool reachable() const { return scope() == Scope::Any || scope() == Scope::Inside || scope() == Scope::Multicast; }
     Addr host() const;            // same address, port 0
     std::string ipText() const;
     std::string text() const;     // 192.0.2.1:80 or [2001:db8::1]:80
     auto operator<=>(const Addr&) const = default;
 };
 
-// Addresses of the private link between the program and the relay.
-inline constexpr const char* kApp6 = "fd06:6::2";
-inline constexpr const char* kGate6 = "fd06:6::1";
+// Addresses of the private link between the program and the relay. With fd00
+// addresses, the C library would sort the IPv4 address of a name first.
+inline constexpr const char* kApp6 = "2001:db8:66:6::2";
+inline constexpr const char* kGate6 = "2001:db8:66:6::1";
 inline constexpr const char* kApp4 = "100.66.6.2";
 inline constexpr const char* kGate4 = "100.66.6.1";
 
