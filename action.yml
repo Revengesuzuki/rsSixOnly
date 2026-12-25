@@ -1,0 +1,26 @@
+name: rsSixOnly
+description: Finds the connections of your program that die when IPv4 is gone
+inputs:
+  run:
+    description: Command to check, run by bash
+    required: true
+  options:
+    description: Extra rssixonly options, for example --for 20 --ignore github.com
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Build rsSixOnly
+      shell: bash
+      run: |
+        cmake -S "$GITHUB_ACTION_PATH" -B "$RUNNER_TEMP/rssixonly" -DBUILD_TESTING=OFF > /dev/null
+        cmake --build "$RUNNER_TEMP/rssixonly" -j "$(nproc)" --target rssixonly
+    - name: Check
+      shell: bash
+      env:
+        RSSIXONLY_RUN: ${{ inputs.run }}
+        RSSIXONLY_OPTIONS: ${{ inputs.options }}
+      # sudo only builds the network. The command runs as the normal user.
+      run: |
+        read -r -a options <<< "$RSSIXONLY_OPTIONS"
+        sudo -E env "PATH=$PATH" "$RUNNER_TEMP/rssixonly/rssixonly" "${options[@]}" -- bash -c "$RSSIXONLY_RUN"
