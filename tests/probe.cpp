@@ -2,6 +2,7 @@
 // probe MODE [ARG]: uses the network the way MODE says. Exits 0 if that worked.
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <signal.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -115,6 +116,14 @@ int main(int argc, char** argv) {
     }
     if (m == "nothing") return 0;
     if (m == "exit") return std::atoi(a.c_str());
+    if (m == "raw") {
+        int fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+        sockaddr_in s{};
+        s.sin_family = AF_INET;
+        inet_pton(AF_INET, "8.8.8.8", &s.sin_addr);
+        return fd < 0 ? 3 : (sendto(fd, "12345678", 8, 0, reinterpret_cast<sockaddr*>(&s), sizeof s), 0);
+    }
+    if (m == "kill-group") return kill(0, SIGTERM), pause(), 0;
     if (m == "leave") {
         if (fork() == 0) {
             setsid();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Runs the real program against a DNS server and an echo server of its own.
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sched.h>
@@ -38,7 +39,8 @@ static void dnsServer(int fd) {
         {{"dual.test", 1}, "198.51.100.7"}, {{"dual.test", 28}, "2001:db8:5::7"},
         {{"four.test", 1}, "198.51.100.8"}, {{"six.test", 28}, "2001:db8:5::9"},
         {{"real.test", 1}, "198.51.100.17"}, {{"real.test", 28}, "2001:db8:5::17"},
-        {{"closed.test", 1}, "198.51.100.17"}, {{"closed.test", 28}, "2001:db8:5::18"}};
+        {{"closed.test", 1}, "198.51.100.17"}, {{"closed.test", 28}, "2001:db8:5::18"},
+        {{"silent.test", 1}, "198.51.100.17"}, {{"silent.test", 28}, "2001:db8:5::19"}};
     for (;;) {
         uint8_t b[1500];
         sockaddr_storage p;
@@ -86,6 +88,7 @@ static Result run(std::vector<std::string> args) {
     pid_t pid = fork();
     if (pid == 0) {
         alarm(60);
+        dup2(open("/dev/null", O_RDONLY), 0);
         dup2(p[1], 1);
         dup2(p[1], 2);
         close(p[0]);
@@ -118,8 +121,16 @@ int main(int argc, char** argv) {
     uint16_t dnsPort = 0, echoPort = 0, port = 7007;
     if (real) {
         six::nl::up("lo");
-        for (auto ip : {"198.51.100.17", "2001:db8:5::17", "2001:db8:5::18"}) six::nl::address("lo", *Addr::parse(ip), ip[0] == '2' ? 128 : 32);
+        for (auto ip : {"198.51.100.17", "2001:db8:5::17", "2001:db8:5::18", "2001:db8:5::19"}) six::nl::address("lo", *Addr::parse(ip), ip[0] == '2' ? 128 : 32);
         for (auto ip : {"198.51.100.17", "2001:db8:5::17"}) std::thread(echoServer, bound(SOCK_STREAM, port, ip)).detach();
+    }
+    if (real) {
+        // A full queue that nobody empties: new connections get no answer at all.
+        int full = bound(SOCK_STREAM, port, "2001:db8:5::19");
+        listen(full, 0);
+        sockaddr_storage ss;
+        socklen_t n = Addr::parse("2001:db8:5::19", port)->to(ss);
+        for (int i = 0; i < 3; ++i) (void)!connect(socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), reinterpret_cast<sockaddr*>(&ss), n);
     }
     std::thread(dnsServer, bound(SOCK_DGRAM, dnsPort)).detach();
     std::thread(echoServer, bound(SOCK_STREAM, echoPort)).detach();
@@ -159,6 +170,7 @@ int main(int argc, char** argv) {
         {{}, {"nothing"}, 2, "nothing to check", ""},
         {{}, {"fail6"}, 2, "only without IPv4", ""},
         {{}, {"exit", "3"}, 2, "already fails in the normal run (exit 3)", ""},
+        {{}, {"kill-group"}, 2, "already fails in the normal run (exit 143)", ""},
         {{}, {"leave"}, 2, "nothing to check", ""},
         {{}, {"local", echoOnly}, 2, "already fails in the normal run", "service answered"},
         {{"--host-port", echoOnly}, {"local", echoOnly}, 2, "service answered", "fails in the normal run"},
@@ -173,6 +185,8 @@ int main(int argc, char** argv) {
         cases.push_back({{}, {"any", "real.test"}, 0, kFine, "note:"});
         cases.push_back({{}, {"ask4", "real.test"}, 1, "never looked up: real.test:7007", "fails in the normal run"});
         cases.push_back({{}, {"any", "closed.test"}, 1, "refuses IPv6: closed.test:7007", "note:"});
+        cases.push_back({{}, {"raw"}, 2, "probe sent packets without TCP or UDP", "used directly"});
+        cases.push_back({{}, {"any", "silent.test"}, 0, "used the IPv4 address", "fails in the normal run"});
     }
     int bad = 0;
     for (auto& c : cases) {

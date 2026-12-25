@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cstdio>
+#include <sstream>
 
 #include "dns.hpp"
 #include "judge.hpp"
@@ -134,6 +135,19 @@ int main() {
     CHECK(v.findings.size() == 1 && v.findings[0].evidence.find("normal run") != std::string::npos);
     r.tcpBound.clear();
     CHECK(judge(nullptr, r, ctx).findings.empty());
+    // multicast
+    r = run({{Act::UdpBind, U, at("239.255.255.250", 1900), p}});
+    CHECK(judge(nullptr, r, ctx).findings.size() == 1);
+    r = run({{Act::Send, U, at("224.0.0.251", 5353), p}});
+    CHECK(judge(nullptr, r, ctx).notes.size() == 1);
+    r = run({{Act::Send, U, at("224.0.0.251", 5353), p}, {Act::Send, U, at("ff02::fb", 5353), p}});
+    CHECK(judge(nullptr, r, ctx).notes.empty());
+    normal = run({{Act::Send, U, at("224.0.0.251", 5353), p}});
+    r = run({});
+    r.exitCode = 1;
+    v = judge(&normal, r, ctx);
+    CHECK(v.code() == 1 && v.findings[0].target == "224.0.0.251:5353");
+    CHECK(at("100.66.6.255").scope() == Scope::Broadcast);
     // a UDP client that sends from a port of its choice is no server
     auto first = run({{Act::UdpBind, U, at("0.0.0.0", 17901), p}}), second = run({{Act::UdpBind, U, at("0.0.0.0", 21144), p}});
     CHECK(judge(&first, second, ctx).findings.empty());
@@ -167,6 +181,14 @@ int main() {
     CHECK(md.find("<code>a&#124;b&#60;i&#62;</code>") != std::string::npos);
     auto an = annotations(bad1);
     CHECK(an.find("%0A") != std::string::npos && an.find("%25") != std::string::npos && an.find('\n') == an.size() - 1);
+
+    Verdict many;
+    for (int i = 0; i < 40; ++i) many.findings.push_back({Kind::Literal, "10.0.0." + std::to_string(i) + ":1", T, "p", "why", 1});
+    std::ostringstream shown;
+    print(shown, many);
+    CHECK(shown.str().find("10.0.0.4:1") != std::string::npos && shown.str().find("10.0.0.5:1") == std::string::npos);
+    CHECK(shown.str().find("35 more") != std::string::npos && shown.str().find("40 IPv4 dependencies") != std::string::npos);
+    CHECK(json(many, "1", nullptr, nullptr).find("10.0.0.39:1") != std::string::npos);
 
     std::printf("%d failed\n", bad);
     return bad != 0;
