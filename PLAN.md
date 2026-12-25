@@ -98,6 +98,29 @@ The numbers show what the round found before its fixes. The third round started 
 - In the third round 10 clients made no connection, and 24 servers did not start or opened a port on 127.0.0.1 only.
 - After the fixes, all 205 clients, the 157 servers that had started and the 16 servers that the second round had left out were run again with 0.3.0. Nothing new came up.
 
+#### Fourth round: the rules, written before the measurement
+
+Selection:
+
+- The packages come from Ubuntu 24.04. Programs: the sections net, web, mail and comm, without documentation, data, plugins and libraries. That is 2953 packages. Libraries: Python, Ruby, Node and Perl packages with the word "client" in the description. That is 364.
+- Every package whose name came up in the work on an earlier round is out: 526 programs and 73 libraries.
+- The rest is sorted by the SHA-256 of the package name and taken from the top, until there are 40 clients, 40 servers and 30 libraries.
+- A package is skipped if it opens no connection and no port, or needs a display, special hardware, an account, a cluster, a database server or a kernel module.
+
+Measurement:
+
+- The program is the released file of version 0.4.0. The first answer to a working command counts.
+- The answer to compare with comes from plain network namespaces, one with IPv4 and IPv6 and one with IPv6 only. A server outside logs who arrives over which protocol, and connections from outside show which ports can be reached.
+- A command that does not work in the plain network with both protocols is corrected or left out. Nobody looks at the answer of rsSixOnly for that. The number left out is reported.
+
+What counts:
+
+- False alarm: rsSixOnly reports a dependency, and the plain IPv6-only network has the same connection or the same port over IPv6.
+- Miss: rsSixOnly reports no dependency, and the plain IPv6-only network does not have it.
+- No answer: rsSixOnly says "could not check" about a command that works in the plain network. These are counted on their own.
+
+The goal is no false alarm, at most one miss in 50 commands and no answer for at most one in 20.
+
 26 of the 43 test suites in the third round ended with "could not check":
 
 | Reason | Suites |
