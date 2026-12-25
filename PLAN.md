@@ -69,6 +69,16 @@ Known gaps:
 
 The end-to-end tests skip themselves (exit 77) when the kernel has no IPv6. A small QEMU machine is enough: a distribution kernel, an initramfs with the 9p, overlay and veth modules, and the host's root mounted read-only under an overlay. Enter it with `switch_root`. After a plain `chroot` the kernel refuses user namespaces.
 
+## Making a release
+
+1. Raise the version in `CMakeLists.txt`.
+2. Build with `-DRSSIXONLY_STATIC=ON -DBUILD_TESTING=OFF -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$PWD=."`, once for x86-64 and once with `aarch64-linux-gnu-g++` and `-DCMAKE_SYSTEM_NAME=Linux`. Strip both and name them `rssixonly-linux-x86_64` and `rssixonly-linux-aarch64`.
+3. Run the end-to-end tests with these two files.
+4. Write their SHA-256 sums to `release.sha256` and commit it.
+5. Tag that commit `vX.Y.Z` and attach the two files to the release.
+
+v0.1.0 was made this way on 25 December 2026 with GCC 13 on Ubuntu 24.04, as a pre-release.
+
 ## Schedule
 
 | Until | Work |

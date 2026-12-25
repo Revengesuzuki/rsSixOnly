@@ -61,7 +61,9 @@ The port appears on 127.0.0.1, on ::1 or on both, wherever your machine answers.
 
 ## Build
 
-You need CMake 3.20, a C++20 compiler and Linux 5.6 or newer with IPv6 turned on. It has been tried on 6.8.
+Each [release](https://github.com/Revengesuzuki/rsSixOnly/releases) has a ready program for x86-64 and arm64 that needs no libraries. Make it executable and run it.
+
+To build it yourself, you need CMake 3.20, a C++20 compiler and Linux 5.6 or newer with IPv6 turned on. It has been tried on 6.8.
 
 ```sh
 cmake -S . -B build
