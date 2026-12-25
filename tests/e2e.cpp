@@ -5,12 +5,15 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sched.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <string>
 #include <thread>
@@ -117,12 +120,22 @@ int main(int argc, char** argv) {
     if (int fd = socket(AF_INET6, SOCK_STREAM, 0); fd < 0) return std::puts("no IPv6 in this kernel, skipped"), 77;
     else close(fd);
     // As root, a network of our own holds real servers on both kinds of address.
-    bool real = geteuid() == 0 && unshare(CLONE_NEWNET) == 0;
+    bool real = geteuid() == 0 && unshare(CLONE_NEWNET | CLONE_NEWNS) == 0;
     uint16_t dnsPort = 0, echoPort = 0, port = 7007;
     if (real) {
         six::nl::up("lo");
         for (auto ip : {"198.51.100.17", "2001:db8:5::17", "2001:db8:5::18", "2001:db8:5::19"}) six::nl::address("lo", *Addr::parse(ip), ip[0] == '2' ? 128 : 32);
         for (auto ip : {"198.51.100.17", "2001:db8:5::17"}) std::thread(echoServer, bound(SOCK_STREAM, port, ip)).detach();
+    }
+    std::string hosts;
+    if (real) {
+        char dir[] = "/tmp/e2e.XXXXXX", own[256] = {};
+        gethostname(own, sizeof own - 1);
+        hosts = std::string(mkdtemp(dir)) + "/hosts";
+        std::ofstream(hosts) << "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 " << own << "\n";
+        chmod(dir, 0755);
+        mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr);
+        if (mount(hosts.c_str(), "/etc/hosts", nullptr, MS_BIND, nullptr)) std::perror("mounting /etc/hosts");
     }
     if (real) {
         // A full queue that nobody empties: new connections get no answer at all.
@@ -144,6 +157,7 @@ int main(int argc, char** argv) {
     const std::string none = "IPv4 dependenc", kFine = "no IPv4 dependency";
     std::vector<Case> cases{
         {{}, {"any", "dual.test"}, 0, kFine, "fails in the normal run"},
+        {{}, {"once", "dual.test", "/tmp/rssixonly.probe"}, 2, "Only the normal run used the network", "IPv4 dependency"},
         {{"--once"}, {"any", "six.test"}, 0, kFine, ""},
         {{}, {"ask4", "dual.test"}, 1, "never looked up: dual.test:7007", "fails in the normal run"},
         {{}, {"use4", "dual.test"}, 1, "known but not tried: dual.test:7007", "fails in the normal run"},
@@ -162,14 +176,18 @@ int main(int argc, char** argv) {
         {{}, {"listen4"}, 1, "Listens on IPv4 only: port 7008", ""},
         {{}, {"listen4-config"}, 1, "the program opened no port", ""},
         {{}, {"listen-any-port"}, 2, "different in each run", "Listens on IPv4 only"},
+        {{}, {"listen4-check6"}, 1, "Listens on IPv4 only: port 7008", ""},
+        {{}, {"dns4"}, 1, "Name server asked over IPv4 only", "fails in the normal run"},
         {{}, {"listen6"}, 0, kFine, ""},
         {{}, {"listen46"}, 0, kFine, ""},
         {{"--for", "1"}, {"serve"}, 0, kFine, "failed"},
-        {{}, {"loopback"}, 2, "nothing to check", ""},
+        {{}, {"loopback"}, 2, "only talked to this machine itself", ""},
         {{}, {"names"}, 2, "nothing to check", "only without IPv4"},
-        {{}, {"nothing"}, 2, "nothing to check", ""},
+        {{}, {"nothing"}, 2, "neither TCP nor UDP", ""},
         {{}, {"fail6"}, 2, "only without IPv4", ""},
         {{}, {"exit", "3"}, 2, "already fails in the normal run (exit 3)", ""},
+        {{}, {"exit", "127"}, 2, "nothing to check", "could not be started"},
+        {{"--", "/no/such/command"}, {}, 2, "could not be started", ""},
         {{}, {"kill-group"}, 2, "already fails in the normal run (exit 143)", ""},
         {{}, {"leave"}, 2, "nothing to check", ""},
         {{}, {"local", echoOnly}, 2, "already fails in the normal run", "service answered"},
@@ -186,7 +204,9 @@ int main(int argc, char** argv) {
         cases.push_back({{}, {"ask4", "real.test"}, 1, "never looked up: real.test:7007", "fails in the normal run"});
         cases.push_back({{}, {"any", "closed.test"}, 1, "refuses IPv6: closed.test:7007", "note:"});
         if (!getenv("SUDO_UID"))  // under sudo the command is not root and may not do this
-            cases.push_back({{}, {"raw"}, 2, "probe sent packets without TCP or UDP", "used directly"});
+            cases.push_back({{}, {"raw"}, 2, "probe sent packets without TCP or UDP", "used directly"}),
+            cases.push_back({{}, {"raw", "must"}, 1, "used directly: 8.8.8.8", "TCP or UDP"});
+        cases.push_back({{}, {"own-name"}, 2, "nothing to check", "only without IPv4"});
         cases.push_back({{}, {"any", "silent.test"}, 0, "used the IPv4 address", "fails in the normal run"});
     }
     int bad = 0;
@@ -205,6 +225,7 @@ int main(int argc, char** argv) {
         if (!ok) std::printf("  expected %d \"%s\", got %d:\n%s\n", c.code, c.has.c_str(), r.code, r.out.c_str()), ++bad;
         std::fflush(stdout);
     }
+    if (real) unlink(hosts.c_str()), rmdir(hosts.substr(0, hosts.rfind('/')).c_str());
     std::printf("%zu cases, %d failed\n", cases.size(), bad);
     std::fflush(stdout);
     _exit(bad ? 1 : 0);  // the server threads never end

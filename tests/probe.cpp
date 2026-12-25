@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // probe MODE [ARG]: uses the network the way MODE says. Exits 0 if that worked.
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <signal.h>
 #include <netinet/in.h>
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 
 static bool talk(int fd) {
@@ -75,12 +77,34 @@ int main(int argc, char** argv) {
         if (e == 0) std::puts("service answered");
         return e;
     }
+    if (m == "once") {  // HOST FILE: uses the first address only, and a file left behind keeps it from working twice
+        if (unlink(argv[3]) == 0) return 0;
+        close(open(argv[3], O_CREAT | O_WRONLY, 0600));
+        addrinfo h{}, *r = nullptr;
+        h.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(a.c_str(), "7007", &h, &r)) return 3;
+        return connect(socket(r->ai_family, SOCK_STREAM, 0), r->ai_addr, r->ai_addrlen) ? 4 : 0;
+    }
     if (m == "ask4") return client(a.c_str(), AF_INET, 0, SOCK_STREAM);
     if (m == "use4") return client(a.c_str(), AF_UNSPEC, AF_INET, SOCK_STREAM);
     if (m == "udp-any") return client(a.c_str(), AF_UNSPEC, 0, SOCK_DGRAM);
     if (m == "udp4") return client(a.c_str(), AF_INET, 0, SOCK_DGRAM);
     if (m == "direct") return direct(a.c_str(), false);
     if (m == "mapped") return direct(a.c_str(), true);
+    if (m == "dns4") {  // knows name servers with an IPv4 address only
+        std::ifstream f("/etc/resolv.conf");
+        for (std::string key, ip; f >> key >> ip;) {
+            sockaddr_in s{};
+            s.sin_family = AF_INET;
+            s.sin_port = htons(53);
+            if (key != "nameserver" || inet_pton(AF_INET, ip.c_str(), &s.sin_addr) != 1) continue;
+            const char q[] = "\0\1\1\0\0\1\0\0\0\0\0\0\4dual\4test\0\0\34\0\1";
+            char b[512];
+            int fd = socket(AF_INET, SOCK_DGRAM, 0);
+            return sendto(fd, q, sizeof q - 1, 0, reinterpret_cast<sockaddr*>(&s), sizeof s) > 0 && recv(fd, b, sizeof b, 0) > 12 ? 0 : 5;
+        }
+        return 3;
+    }
     if (m == "udp-connect") {  // ADDRESS [send]
         addrinfo h{}, *r = nullptr;
         h.ai_socktype = SOCK_DGRAM;
@@ -97,6 +121,10 @@ int main(int argc, char** argv) {
         return getaddrinfo("0.0.0.0", "7008", &h, &r) ? 3 : server(AF_INET, 7008) < 0;
     }
     if (m == "listen-any-port") return server(AF_INET, 0) < 0;
+    if (m == "listen4-check6") {  // looks for a free port over IPv6, then serves IPv4 only
+        close(server(AF_INET6, 7008));
+        return server(AF_INET, 7008) < 0 ? 1 : (usleep(1500000), 0);
+    }
     if (m == "listen6") return server(AF_INET6, 7008) < 0;
     if (m == "listen46") return server(AF_INET, 7008) < 0 || server(AF_INET6, 7008) < 0;
     if (m == "serve") return server(AF_INET6, 7008) < 0 ? 1 : (pause(), 0);
@@ -114,6 +142,11 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    if (m == "own-name") {  // many systems give it a 127 address in /etc/hosts, and that works without IPv4 too
+        char own[256] = {};
+        gethostname(own, sizeof own - 1);
+        return gethostbyname(own) ? 0 : 3;
+    }
     if (m == "nothing") return 0;
     if (m == "exit") return std::atoi(a.c_str());
     if (m == "raw") {
@@ -121,7 +154,8 @@ int main(int argc, char** argv) {
         sockaddr_in s{};
         s.sin_family = AF_INET;
         inet_pton(AF_INET, "8.8.8.8", &s.sin_addr);
-        return fd < 0 ? 3 : (sendto(fd, "12345678", 8, 0, reinterpret_cast<sockaddr*>(&s), sizeof s), 0);
+        if (fd < 0) return 3;
+        return sendto(fd, "12345678", 8, 0, reinterpret_cast<sockaddr*>(&s), sizeof s) == 8 || a != "must" ? 0 : 5;
     }
     if (m == "kill-group") return kill(0, SIGTERM), pause(), 0;
     if (m == "leave") {

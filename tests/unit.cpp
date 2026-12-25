@@ -103,6 +103,15 @@ int main() {
     auto normal = run({{Act::Connect, T, v4, p}});
     v = judge(&normal, run({}, false, true), ctx);
     CHECK(v.code() == 1 && v.findings[0].evidence.find("normal run") != std::string::npos);
+    // the same over UDP, where only the arrival of a packet counts
+    normal = run({{Act::Connect, U, v4, p}});
+    normal.udpArrived.insert(v4);
+    v = judge(&normal, run({}, false, true), ctx);
+    CHECK(v.code() == 1 && v.findings[0].target == "x.test:443" && v.findings[0].proto == U);
+    normal.udpArrived.clear();
+    v = judge(&normal, run({}, false, true), ctx);
+    CHECK(v.code() == 2);
+    normal = run({{Act::Connect, T, v4, p}});
     // reached over IPv6 the second time
     v = judge(&normal, run({{Act::Connect, T, v6, p}}), ctx);
     CHECK(v.code() == 0);
@@ -135,6 +144,19 @@ int main() {
     CHECK(v.findings.size() == 1 && v.findings[0].evidence.find("normal run") != std::string::npos);
     r.tcpBound.clear();
     CHECK(judge(nullptr, r, ctx).findings.empty());
+    // the port was open over IPv6 for a moment only, so it does not count
+    auto brief = run({{Act::Listen, T, at("0.0.0.0", 80), p}, {Act::Listen, T, at("::", 80), p}});
+    brief.open[{T, 80}] = {20, 1};
+    v = judge(nullptr, brief, ctx);
+    CHECK(v.code() == 1 && v.findings[0].target == "port 80");
+    CHECK(v.findings[0].evidence.find("stay open") != std::string::npos);
+    auto never = run({{Act::Listen, T, at("0.0.0.0", 80), p}});
+    never.open[{T, 80}] = {20, 0};
+    CHECK(judge(nullptr, never, ctx).findings[0].evidence.find("stay open") == std::string::npos);
+    brief.open[{T, 80}] = {20, 19};
+    CHECK(judge(nullptr, brief, ctx).code() == 0);
+    brief.open[{T, 80}] = {2, 0};  // too short to tell
+    CHECK(judge(nullptr, brief, ctx).code() == 0);
     // multicast
     r = run({{Act::UdpBind, U, at("239.255.255.250", 1900), p}});
     CHECK(judge(nullptr, r, ctx).findings.size() == 1);
@@ -159,10 +181,35 @@ int main() {
     ctx.own.insert(at("8.8.8.8", 0));
     CHECK(judge(nullptr, r, ctx).findings.size() == 1);
 
+    // an IPv6 address that the program read as an IPv4 one
+    r = run({{Act::Connect, T, at("255.255.255.255", 80), p}});
+    v = judge(nullptr, r, ctx);
+    CHECK(v.code() == 1 && v.findings[0].evidence.find("could not read") != std::string::npos);
+    // name servers
+    r = run({{Act::Send, U, at(kGate4, 53), p}});
+    v = judge(nullptr, r, ctx);
+    CHECK(v.code() == 1 && v.findings[0].kind == Kind::NameServer);
+    CHECK(judge(nullptr, run({{Act::Send, U, at(kGate4, 53), p}, {Act::Send, U, at(kGate6, 53), p}}), ctx).findings.empty());
+    CHECK(judge(&r, run({{Act::Send, U, at(kGate6, 53), p}}), ctx).findings.empty());
+    // raw packets count when the command fails without them
+    normal = run({{Act::Send, Proto::Other, v4, p}});
+    CHECK(judge(&normal, normal, ctx).findings.empty());
+    r = normal;
+    r.exitCode = 1;
+    v = judge(&normal, r, ctx);
+    CHECK(v.findings.size() == 1 && v.findings[0].kind == Kind::AaaaIgnored);
+    r.events[{Act::Send, Proto::Other, v6, p}] = 1;
+    CHECK(judge(&normal, r, ctx).findings.empty());
+
     // anything unobserved keeps the answer from being "fine"
     r = run({{Act::Connect, T, v6, p}});
     r.blind.insert("x");
     CHECK(judge(nullptr, r, ctx).code() == 2);
+
+    // the second run had nothing left to do
+    normal = run({{Act::Connect, T, v6, p}});
+    v = judge(&normal, run({}), ctx);
+    CHECK(v.code() == 2 && v.unchecked.size() == 1 && v.unchecked[0].find("Only the normal run") == 0);
 
     // a failed command without a normal run to compare with
     r = run({{Act::Connect, T, v6, p}});
