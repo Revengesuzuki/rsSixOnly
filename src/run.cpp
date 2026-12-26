@@ -68,6 +68,7 @@ Run runCommand(const RunOptions& o) {
         if (enough && sent == 0) box.signalCommand(SIGTERM), sent = 1, asked = now, run.stopped = true;
         if (sent == 1 && now - asked >= std::chrono::seconds(5)) box.signalCommand(SIGKILL), sent = 2;
     }
+    auto ended = Clock::now();
     if (ctrlC) run.stopped = true;
     loop.drop(box.control());
     // Let calls that are already on their way arrive.
@@ -77,6 +78,7 @@ Run runCommand(const RunOptions& o) {
     }
     loop.drop(box.notifyFd());
     run.exitCode = code;
+    run.seconds = std::chrono::duration<double>(ended - start).count();
     run.started = box.started();
     return run;
 }

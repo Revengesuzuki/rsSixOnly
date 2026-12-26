@@ -308,12 +308,12 @@ struct Judge {
     // the programs that used it.
     void missedLoopback(const Run& r, const Run& kept) {
         const std::string why = "The command fails without 127.0.0.1 and works again with it, on a network that has only IPv6 otherwise.";
-        for (bool all : {false, true}) {
+        for (int wide : {0, 1, 2}) {
             for (auto& [e, n] : kept.events) {
                 if (!local4(e) || e.act == Act::Bind || ignored(e.addr.ipText(), e.addr.port)) continue;
-                if (e.proto == Proto::Udp && e.act == Act::Connect && !all) continue;  // often only an address check
+                if (e.proto == Proto::Udp && e.act == Act::Connect && wide < 2) continue;  // often only an address check
                 bool six = std::ranges::any_of(r.events, [&](auto& p) { return p.first.act == e.act && p.first.addr.v6 && p.first.proto == e.proto && p.first.who == e.who && p.first.addr.port == e.addr.port; });
-                if (six && !all) continue;
+                if (six && wide < 1) continue;
                 add(Kind::NoLoopback, e.addr.port && normal && normal->events.contains(e) ? e.addr.text() : e.addr.ipText(), e, why, n);
             }
             if (!v.findings.empty()) return;
@@ -344,6 +344,7 @@ const char* title(Kind k) {
         case Kind::NoIpv6Address: return "Destination has no IPv6 address";
         case Kind::Loopback: return "127.0.0.1 used only with another IPv4 address";
         case Kind::NoLoopback: return "127.0.0.1 needed";
+        case Kind::OwnAddress: return "IPv4 address of this machine needed";
     }
     return "";
 }
@@ -357,7 +358,7 @@ std::set<std::string> namesToCheck(const Run* normal, const Run& sixOnly) {
     return out;
 }
 
-Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* spare, const Run* kept) {
+Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* spare, const Run* kept, const Run* again) {
     Judge j{ctx, normal, {}, {}, {}, {}};
     if (!r.started) {
         j.v.unchecked.push_back("The command could not be started.");
@@ -390,7 +391,11 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* sp
     j.nameServers(r);
     if (!ctx.loopback4) j.withoutLoopback(r);
     // A command that had to be stopped is fine if the normal run did not end by itself either.
-    auto works = [&](const Run& run) { return run.stopped ? normal->stopped : run.exitCode == 0; };
+    // Some servers say that all is well when they give up, so ending far too early counts as well.
+    auto works = [&](const Run& run) {
+        if (run.stopped) return normal->stopped;
+        return run.exitCode == 0 && !(normal->stopped && run.seconds * 2 < normal->seconds);
+    };
     bool fails = normal && works(*normal) && !works(r);
     bool unexplained = fails && j.v.findings.empty();
     const Run& full = normal ? *normal : r;
@@ -401,7 +406,11 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* sp
     bool recovers = fails && spare && works(*spare);
     if (fails && kept && works(*kept) && j.v.findings.empty()) j.missedLoopback(r, *kept);
     if (recovers && j.v.findings.empty()) j.loopback(*normal, r, *spare);
+    if (recovers && again && !works(*again) && j.v.findings.empty())
+        j.add(Kind::OwnAddress, "any", {Act::Bind, Proto::Other, {}, r.askedOwn.size() == 1 ? *r.askedOwn.begin() : "the command"},
+              "The command fails each time this machine has no IPv4 address, and works with one that leads nowhere.", 1);
     j.v.unexplained = fails && j.v.findings.empty();
+    j.v.recovers = j.v.unexplained && recovers;
 
     for (auto& [name, l] : r.lookups) {
         if (!l.aaaa.empty() || !l.a.empty()) continue;
@@ -446,9 +455,12 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* sp
                                     ", so there was nothing to check.");
         }
         if (fails)
-            j.v.unchecked.push_back((r.stopped ? std::string("The command had to be stopped") : "The command failed (exit " + std::to_string(r.exitCode) + ")") +
+            j.v.unchecked.push_back((r.stopped       ? std::string("The command had to be stopped")
+                                     : r.exitCode == 0 ? "The command ended by itself"
+                                                       : "The command failed (exit " + std::to_string(r.exitCode) + ")") +
                                     (ctx.loopback4 ? " only without IPv4, and no IPv4 use was seen that explains it. " : " only without IPv4 and 127.0.0.1, and nothing was seen that explains it. ") +
-                                    (recovers ? "It worked again with an IPv4 address that leads nowhere, so it may look for an address of its own."
+                                    (recovers && again && works(*again) ? "The next run without IPv4 worked, so it fails now and then."
+                                     : recovers ? "It worked again with an IPv4 address that leads nowhere, so it may look for an address of its own."
                                               : "Files that the first run left behind can also cause this."));
         if (!normal && r.exitCode != 0 && !r.stopped)
             j.v.unchecked.push_back("The command failed (exit " + std::to_string(r.exitCode) +

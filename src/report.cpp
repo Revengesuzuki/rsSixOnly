@@ -8,6 +8,8 @@ namespace {
 
 const char* protoName(Proto p) { return p == Proto::Udp ? "udp" : p == Proto::Tcp ? "tcp" : "other"; }
 
+std::string how(const Finding& f) { return f.proto == Proto::Other ? "" : std::string(" (") + protoName(f.proto) + ")"; }
+
 const char* id(Kind k) {
     switch (k) {
         case Kind::Literal: return "address-used-directly";
@@ -19,6 +21,7 @@ const char* id(Kind k) {
         case Kind::NameServer: return "name-server-over-ipv4-only";
         case Kind::Loopback: return "loopback-needs-ipv4-address";
         case Kind::NoLoopback: return "loopback-ipv4-needed";
+        case Kind::OwnAddress: return "own-ipv4-address-needed";
     }
     return "";
 }
@@ -107,7 +110,7 @@ void print(std::ostream& o, const Verdict& v) {
     o << "\n";
     auto s = shorten(v);
     for (auto& f : s.findings) {
-        o << title(f.kind) << ": " << f.target << " (" << protoName(f.proto) << ")\n";
+        o << title(f.kind) << ": " << f.target << how(f) << "\n";
         o << "    " << f.who << (f.count > 1 ? ", " + std::to_string(f.count) + " times" : "") << "\n";
         o << "    " << f.evidence << "\n";
     }
@@ -137,7 +140,7 @@ std::string markdown(const Verdict& v) {
     if (auto s = shorten(v); !v.findings.empty()) {
         out += "| Finding | Where | Program | Evidence |\n|---|---|---|---|\n";
         for (auto& f : s.findings)
-            out += std::string("| ") + title(f.kind) + " | <code>" + cell(f.target) + "</code> (" + protoName(f.proto) + ") | <code>" +
+            out += std::string("| ") + title(f.kind) + " | <code>" + cell(f.target) + "</code>" + how(f) + " | <code>" +
                    cell(f.who) + "</code> | " + cell(f.evidence) + " |\n";
         out += "\n";
         for (auto& r : s.rest) out += "- And " + cell(r) + "\n";

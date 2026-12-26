@@ -46,6 +46,7 @@ struct Run {
     int exitCode = -1;
     bool started = true;          // false: there was no such command
     bool stopped = false;         // ended by --for or Ctrl-C
+    double seconds = 0;           // how long the command ran
 };
 
 // What the resolver says about a name, asked outside the run.
@@ -53,7 +54,7 @@ struct Known {
     std::optional<bool> hasA, hasAaaa;
 };
 
-enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address, Refused, NameServer, Loopback, NoLoopback };
+enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address, Refused, NameServer, Loopback, NoLoopback, OwnAddress };
 
 struct Finding {
     Kind kind;
@@ -70,6 +71,7 @@ struct Verdict {
     std::vector<std::string> unchecked;  // why the answer is "could not check"
     int seen6 = 0;
     bool unexplained = false;            // fails without IPv4, and no finding says why
+    bool recovers = false;               // the same, but works with an IPv4 address that leads nowhere
     int code() const { return !findings.empty() ? 1 : !unchecked.empty() ? 2 : 0; }
 };
 
@@ -84,7 +86,8 @@ struct Context {
 // spare is a run without IPv4 on a machine that still has an IPv4 address, which
 // leads nowhere. It is only worth making after an unexplained failure.
 // kept is a run without IPv4 that has 127.0.0.1, for when sixOnly does not.
-Verdict judge(const Run* normal, const Run& sixOnly, const Context& ctx, const Run* spare = nullptr, const Run* kept = nullptr);
+// again is one more run without IPv4 after spare has worked, to rule out chance.
+Verdict judge(const Run* normal, const Run& sixOnly, const Context& ctx, const Run* spare = nullptr, const Run* kept = nullptr, const Run* again = nullptr);
 std::set<std::string> namesToCheck(const Run* normal, const Run& sixOnly);
 const char* title(Kind k);
 

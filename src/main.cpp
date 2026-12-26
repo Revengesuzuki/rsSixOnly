@@ -320,7 +320,14 @@ int real(int argc, char** argv, Output& out) {
         std::cerr << "rssixonly: the same with an IPv4 address that leads nowhere\n";
         o.sandbox.spare4 = true;
         spare = run();
-        v = judge(n, six, ctx, &*spare, kept ? &*kept : nullptr);
+        const Run* k = kept ? &*kept : nullptr;
+        v = judge(n, six, ctx, &*spare, k);
+        if (v.recovers) {
+            std::cerr << "rssixonly: once more without IPv4\n";
+            o.sandbox.spare4 = false;
+            Run again = run();
+            v = judge(n, six, ctx, &*spare, k, &again);
+        }
     }
     std::fflush(stdout);
     print(std::cerr, v);
