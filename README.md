@@ -39,7 +39,7 @@ cmake --build build
 sudo cmake --install build
 ```
 
-It needs Linux 5.6 or newer. The tests pass on Fedora 32 (Linux 5.6) and 45 and on Debian 13, each with its own kernel. Version 0.4.4 also passed on Debian 12, AlmaLinux 9 and Ubuntu 24.04. The program builds with GCC 11 or newer and with Clang 18.
+It needs Linux 5.6 or newer. The tests pass on Fedora 32 (Linux 5.6) and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04, each with its own kernel. The program builds with GCC 11 or newer and with Clang 18.
 
 Your own internet connection does not need IPv6, only the kernel does. A machine started with `ipv6.disable=1` cannot run it.
 
@@ -94,6 +94,7 @@ rssixonly --host-port 5432 -- ./run-tests.sh
 | Name server asked over IPv4 only | The program ignored the name server with an IPv6 address. | `name-server-over-ipv4-only` |
 | 127.0.0.1 used only with another IPv4 address | The program got to 127.0.0.1 again once the machine had any IPv4 address. With `AI_ADDRCONFIG`, glibc does not return 127.0.0.1 on a machine that has no other IPv4 address. | `loopback-needs-ipv4-address` |
 | 127.0.0.1 needed | Only with `--no-loopback4`. The program used 127.0.0.1 and did not do the same over IPv6, or the command worked again once 127.0.0.1 was back. | `loopback-ipv4-needed` |
+| IPv4 address of this machine needed | The command failed twice without any IPv4 address and worked with one that leads nowhere. Some programs look for an address of their own and accept only IPv4. | `own-ipv4-address-needed` |
 | Destination has no IPv6 address | Not your code, but the connection still dies. | `destination-without-ipv6` |
 | Destination refuses IPv6 | The server accepts connections over IPv4 only. Your machine needs IPv6 of its own to see this. | `destination-refuses-ipv6` |
 

@@ -9,7 +9,7 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 - **Any command, not only tests.** Most test suites talk to nothing but the machine they run on. The command can be a test suite, a script or the program itself.
 - **127.0.0.1 stays.** A real IPv6-only machine still has it. `--no-loopback4` removes it, and then its use counts.
 - **Two runs at least.** The first has IPv4 and shows what the command does normally. A command that is already broken there is not blamed on IPv4.
-- **Another run only after a failure that nothing explains.** With `AI_ADDRCONFIG`, glibc does not return 127.0.0.1 when the machine has no other IPv4 address, and no system call shows that. This run has an IPv4 address that leads nowhere. If the command works again and uses 127.0.0.1 again, that was the reason. It takes place only if a program asked the kernel for the machine's addresses.
+- **Another run only after a failure that nothing explains.** With `AI_ADDRCONFIG`, glibc does not return 127.0.0.1 when the machine has no other IPv4 address, and no system call shows that. This run has an IPv4 address that leads nowhere. If the command works again and uses 127.0.0.1 again, that was the reason. If it works and does not, one more run without IPv4 rules out chance, and the missing address is the finding. It takes place only if a program asked the kernel for the machine's addresses.
 - **Ctrl-C ends one run of the command.** That is how people stop a server. A second one in the same run, or any other signal that ends programs, ends everything. The command gets five seconds, and what it started is cleaned up.
 - **The kernel is the witness.** Network calls are read through seccomp notifications, so programs that bypass the C library are covered too. No call is changed or blocked, except that `io_uring` is reported as unavailable.
 - **Trying IPv4 as well is fine.** A connection counts only if the program did not try IPv6 for the same name. UDP `connect` calls that resolvers make to sort addresses do not count.
@@ -48,6 +48,7 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | Name server asked over IPv4 only | questions to the IPv4 name server and none to the IPv6 one |
 | 127.0.0.1 used only with another IPv4 address | used in the normal run and the third one, not in the second |
 | 127.0.0.1 needed | with `--no-loopback4`: used and not replaced by ::1, or the command works again with it |
+| IPv4 address of this machine needed | fails in both runs without an address, works in the normal run and the one with an address that leads nowhere |
 | Destination refuses IPv6 | the server refused IPv6 and accepted IPv4 |
 | Destination has no IPv6 address | the name has an A record and no AAAA record |
 
@@ -62,9 +63,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 26 December 2026, version 0.4.5
+## State on 26 December 2026, version 0.4.6
 
-Working: both runs, the relay for TCP and DNS, all nine findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 0.4.5" and on an emulated arm64 machine, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
+Working: both runs, the relay for TCP and DNS, all ten findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 0.4.6" and on an emulated arm64 machine, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
 ### Not tried: a machine with IPv6 internet access
 
@@ -97,6 +98,8 @@ Both false alarms and misses were measured against a second answer that does not
 | 0.4.2 | Clients not used before, most of them for the local network | 15 | 0 | 1 |
 | 0.4.3 | Servers with link-local addresses, some of them used before | 57 | 2 | 0 |
 | 0.4.4 | Commands that use 127.0.0.1, with `--no-loopback4` | 76 | 0 | 0, but 51 without an answer |
+| 0.4.5 | New commands with `--no-loopback4` | 129 | 0 | 1, and 2 without an answer |
+| 0.4.5 | New servers for other machines | 47 | 0 | 0, but 1 without an answer |
 
 The numbers show what the round found before its fixes. The third round started with the program as it was in 0.2.0. The test suites, and commands that had to be corrected first, ran with later builds.
 
@@ -333,9 +336,49 @@ What is a dependency, a false alarm, a miss or no answer, and the goal, are as i
 
 That makes 84 with a dependency and 45 without in the first half, 10 and 37 in the second.
 
+#### Eighth round: the result
+
+| Answer of 0.4.5 | With the option | Without |
+|---|---|---|
+| Right | 126 | 46 |
+| False alarm | 0 | 0 |
+| Miss | 1 | 0 |
+| No answer | 2 | 1 |
+
+All goals were met.
+
+- The miss is p63. This server gives up when 127.0.0.1 is missing, and it ends with exit code 0. 0.4.5 took that for a command that worked.
+- The server without an answer is r05. It looks for an IPv4 address of its own and ends with an error if there is none. 0.4.5 saw that it works again with an address that leads nowhere, and still said "could not check".
+- The other two without an answer are q50 and q51. These test suites use no network that rsSixOnly can see. The answer stays "could not check".
+- For three commands that needed the run with 127.0.0.1, an extra line in the report named a UDP connection that only sorts addresses.
+
+The rule for a port that disappears never fired in this round, because no program does what it is for. It gave no false alarm either. The danger is a server that opens a port late, when the run is stopped before that. So 12 of the servers without the option ran with the fixed program for 3, 4, 5, 6, 7, 8, 10 and 12 seconds instead of 15. In 96 answers there was no false alarm. 63 were right, and 33 said "could not check", because a port was not open in time.
+
+What 0.4.6 does:
+
+- A server that is still running when the normal run is stopped, and ends by itself in less than half that time without IPv4, has failed, whatever its exit code says.
+- If a command fails without IPv4 and works with an address that leads nowhere, it runs once more without IPv4. If it fails again, the missing address is a finding.
+- The UDP connections that sort addresses are named only if there is nothing else.
+
+Each of these has a test that failed before. The 176 commands were run again: 174 right, and the two test suites without an answer. The run was made with a build from before the change to the UDP lines. The 19 commands that make the extra runs were repeated with the released file.
+
+### Tried for 0.4.6
+
+The end-to-end tests ran with the release files, as a normal user, under sudo and as root. The images are the cloud images of the distributions, in an emulated machine.
+
+| System | Kernel | Normal user | sudo | root |
+|---|---|---|---|---|
+| Fedora 45, SELinux enforcing | 7.2.11 | passed | passed | passed |
+| Debian 13 | 6.12.122 | passed | passed | passed |
+| Debian 13, arm64 file on an emulated processor | 6.12.122 | passed | passed | passed |
+| Ubuntu 24.04 | 6.8.0-155 | not allowed there | passed | passed |
+| Debian 12 | 6.1.0-59 | passed | passed | passed |
+| AlmaLinux 9.9, SELinux enforcing | 5.14.0-741 | passed | passed | passed |
+| Fedora 32, SELinux enforcing | 5.6.6 | passed | passed | passed |
+
 ### Tried for 0.4.5
 
-The end-to-end tests ran with the released files, as a normal user, under sudo and as root. They passed on Fedora 45 (Linux 7.2.11), Debian 13 (6.12.122) and Fedora 32 (5.6.6), and the arm64 file passed on Debian 13 on an emulated processor. The other systems in the table for 0.4.4 were not run again.
+The end-to-end tests ran with the released files, as a normal user, under sudo and as root. They passed on Fedora 45 (Linux 7.2.11), Debian 13 (6.12.122) and Fedora 32 (5.6.6), and the arm64 file passed on Debian 13 on an emulated processor. Debian 12 (6.1.0-59), AlmaLinux 9.9 (5.14.0-741) and Ubuntu 24.04 (6.8.0-155) followed later with the x86-64 file and passed as well. Ubuntu does not allow it for a normal user, so there it passed under sudo and as root.
 
 ### Tried for 0.4.4
 
@@ -422,16 +465,17 @@ The DNS parser took three million damaged packets with the address and undefined
 
 Next, in this order:
 
-1. Measure `--no-loopback4` with commands that had no part in the fixes. The seventh round shaped them, so its second result proves little.
-2. Try the program on a machine with IPv6 internet access when one is at hand.
-3. Try the release download in the action. That is possible only when the repository is public.
-4. From 21 January on, audit and fix only.
+1. Try the program on a machine with IPv6 internet access when one is at hand.
+2. Try the release download in the action. That is possible only when the repository is public.
+3. From 21 January on, audit and fix only.
 
 Known gaps:
 
 - 127.0.0.1 through `AI_ADDRCONFIG` is reported only if the command fails because of it.
 - If the first thread of a program has ended and the others go on, their sockets cannot be inspected. The answer is then "could not check".
 - Ping and other packets without TCP or UDP get a note, unless the command fails without them.
+- The rule for a port that disappears has met one real program so far, the one that led to it.
+- A server that gives up without IPv4 with exit code 0, but not before half the time of the normal run, passes as fine.
 - A test suite with a flaky test can look as if it failed because of IPv4. The answer is then "could not check".
 
 ## Working without an IPv6 kernel
@@ -450,7 +494,7 @@ Cloud images of the distributions work as well and bring their own kernel, compi
 4. Write their SHA-256 sums to `release.sha256` and commit it.
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 
-v0.1.0 to v0.4.5 were made this way on 25 and 26 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
+v0.1.0 to v0.4.6 were made this way on 25 and 26 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
 
 ## Schedule
 
