@@ -227,6 +227,41 @@ All 57 commands were run again with the fixed program: 57 right. These are the c
 
 Known limit: a server that opens every IPv4 address of the machine one by one looks like a server with one chosen address. It gets the note, not a finding.
 
+#### Seventh round: `--no-loopback4`, the rules and the right answers, written before the measurement
+
+No round has measured this option. It takes away 127.0.0.1 in the second run, so it answers the question for a machine without any IPv4 address.
+
+- The programs come from Debian 13 and run on its own kernel. They were picked by hand and may have been used in earlier rounds, but never with this option. 30 commands start a server that keeps running, and 50 do something and end, most of them with a server and a client on the same machine.
+- The first answer comes from plain network namespaces: one with IPv4, IPv6 and both loopback addresses, and one with IPv6 and ::1 only. `ss` lists the ports that are open.
+- 4 of the 80 were left out, one before it ran and three because they did not work with IPv4 either, after one correction. That leaves 76.
+- The program is version 0.4.4. The first answer to a command counts.
+- The names stay out of this file. The SHA-256 of the full list with commands and answers is `ec014f5e6f0680092c64ea94e88d126a9617f4a12a71548e264058de3dac4564`.
+
+The right answer:
+
+- Dependency: the command works in the first network and fails in the second, or it opens a port in the first that cannot be reached in the second over ::1 or another IPv6 address.
+- No dependency: everything else, also if the command uses ::1 only. With this option that is what it was asked about.
+
+False alarm, miss and no answer mean the same as before. The goal is the same as well: no false alarm, at most one miss in 50 commands and no answer for at most one in 20.
+
+| Commands | What they do | Right answer |
+|---|---|---|
+| s02, s07, s08, s11, s13, s15, s19, s20, s22 to s25, s28 | servers that open their port on 127.0.0.1 only, by default or because they are told to | dependency |
+| s01, s03, s06, s14, s18 | servers told to use 127.0.0.1 and ::1, which stop when one of them is missing | dependency |
+| s16 | a server with one port on 0.0.0.0 only | dependency |
+| s21 | a web server on all addresses with a control port on 127.0.0.1 | dependency |
+| s04, s05, s17, s26, s27 | servers on 127.0.0.1 and ::1 that go on with one of them | no dependency |
+| s09, s10, s12 | servers on localhost that take ::1 | no dependency |
+| s30 | a server on all addresses | no dependency |
+| c01, c05, c09, c34 | clients that connect to 127.0.0.1 | dependency |
+| c02, c10, c14, c38, c43, c45 | clients that connect to localhost, where the client or its server knows IPv4 only | dependency |
+| c17, c27, c31, c35, c48 | small programs that listen on 127.0.0.1 and connect to it, or do so inside a library | dependency |
+| c18 to c24 | test suites of a language's own network modules | dependency |
+| c03, c04, c06 to c08, c12, c13, c15, c16, c32, c33, c37, c40, c41, c44, c47, c49, c50 | clients that connect to localhost, and servers that have IPv6 as well | no dependency |
+| c25, c26, c28 to c30, c36, c42 | small programs that listen on localhost and connect to it | no dependency |
+
+That makes 42 with a dependency and 34 without.
+
 ### Tried for 0.4.4
 
 **Other kernels and systems.** The images are the cloud images of the distributions, in an emulated machine. The end-to-end tests ran as a normal user, under sudo and as root.
