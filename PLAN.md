@@ -294,6 +294,45 @@ The 76 commands were run again with 0.4.5: 75 right, one without an answer. That
 
 As a check for false alarms from the new rules, 0.4.5 also ran the 76 commands without the option and the 57 commands of the sixth round. There was no false alarm. In the first set 11 commands got a finding, and every one is in the plain networks: a port on 0.0.0.0 alone, a failure without IPv4, or an address on the internet. The second set got the 57 right answers again; one server had been removed by another package in between and was put back for that.
 
+#### Eighth round: new programs for `--no-loopback4` and for the port that disappears, the rules and the right answers, written before the measurement
+
+The seventh round led to the rules of 0.4.5, so its second result proves little. This round uses programs that had no part in it. It has two halves:
+
+- With `--no-loopback4`: 72 commands that start a server and 58 that do something and end.
+- Without the option: 48 commands that start a server for other machines, many of them with several ports. They test the rule for a TCP port that a program opens in the normal run and never tries to open without IPv4.
+
+How:
+
+- The programs come from Debian 13 and run on its own kernel. They were picked by hand. None of them is in the list of the seventh round. Programming languages appear again, with other libraries. Some of the servers of the second half may have been used in the first six rounds.
+- The right answers come from plain network namespaces. All of them have IPv6 and ::1. The normal one also has IPv4 and 127.0.0.1. For the first half the other one has no IPv4 address at all, for the second half it has 127.0.0.1. Each open port gets a connection over each address.
+- 32 commands had to be corrected, up to three times, because they did not work with IPv4. Two were left out after that. That leaves 129 with the option and 47 without.
+- The program is version 0.4.5 as released. The first answer to a command counts. Servers get 15 seconds in each run.
+- The SHA-256 of the full list with commands and answers is `564a10c902c3b89d179f5de52368eac5e4a2e8482336406337488755bb4d149e`.
+
+What is a dependency, a false alarm, a miss or no answer, and the goal, are as in the seventh round. A UDP port counts as reachable if it is open on an address of that protocol. As in the fifth round, a note is enough if a program opens a port on one IPv4 address of the machine that it chose (r25).
+
+| Commands | What they do | Right answer |
+|---|---|---|
+| p01, p06, p09, p10, p18, p21, p23, p24, p26 to p28, p34, p37, p38, p47, p50 to p52, p55, p56, p59, p60, p67, p68, p70 | servers on 127.0.0.1 only, by default or because they are told to | dependency |
+| p03, p11, p12, p25, p36, p39, p41, p57, p58, p65, p69 | servers on localhost that take 127.0.0.1 | dependency |
+| p04, p05, p08, p13 to p16, p20, p42, p45, p48, p61, p63, p64, p66 | servers on 127.0.0.1 and ::1 that stop or open nothing when one of them is missing | dependency |
+| p31, p46 | servers with several ports, some on 127.0.0.1 only | dependency |
+| p49 | a server with a TCP port on both and a UDP port on 0.0.0.0 | dependency |
+| p02, p07, p17, p19, p22, p29, p30, p32, p33, p35, p40, p43, p44, p53, p54, p62, p71, p72 | servers on localhost or on both addresses that go on with ::1 | no dependency |
+| q02, q09, q11, q13, q16, q36, q55 | clients that connect to 127.0.0.1 | dependency |
+| q20, q43 to q46, q53, q54, q58 | clients that connect to localhost, where the client or its server knows IPv4 only | dependency |
+| q23, q25 to q27, q29, q30, q32, q34, q35, q37, q39, q40 | small programs and test helpers that listen on IPv4 and connect to it | dependency |
+| q21, q22, q49 | test suites of network libraries | dependency |
+| q50, q51 | the same | no dependency |
+| q01, q03 to q08, q10, q12, q14, q15, q17 to q19, q47, q48, q56 | clients that connect to localhost, and servers that have IPv6 as well | no dependency |
+| q24, q28, q31, q33, q38, q41, q42, q57 | small programs that listen on localhost and connect to it | no dependency |
+| r11, r23, r32, r34 | servers with a TCP port on 0.0.0.0 only | dependency |
+| r05, r43 | servers that stop without IPv4 | dependency |
+| r16, r25, r39, r40 | servers with a UDP port on IPv4 only | dependency |
+| r01 to r04, r06 to r10, r12 to r15, r17 to r22, r24, r26 to r31, r33, r35 to r38, r42, r44 to r48 | servers that can be reached over both | no dependency |
+
+That makes 84 with a dependency and 45 without in the first half, 10 and 37 in the second.
+
 ### Tried for 0.4.5
 
 The end-to-end tests ran with the released files, as a normal user, under sudo and as root. They passed on Fedora 45 (Linux 7.2.11), Debian 13 (6.12.122) and Fedora 32 (5.6.6), and the arm64 file passed on Debian 13 on an emulated processor. The other systems in the table for 0.4.4 were not run again.
