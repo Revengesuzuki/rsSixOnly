@@ -362,6 +362,28 @@ What 0.4.6 does:
 
 Each of these has a test that failed before. The 176 commands were run again: 174 right, and the two test suites without an answer. The run was made with a build from before the change to the UDP lines. The 19 commands that make the extra runs were repeated with the released file.
 
+#### Ninth round: programs taken from a sorted list, the rules, written before the first run
+
+The programs of the seventh and eighth round were picked by hand. This time a list decides, as in the fourth round.
+
+Selection:
+
+- The packages come from Debian 13, from what `apt-cache dumpavail` prints. Three lists: 374 with the word server, daemon or proxy in the short description, 209 with client, downloader, scanner, checker, tester, query or fetch, both from the sections net, web, mail and comm, and 474 Python, Perl, Ruby and JavaScript packages with client or server.
+- Packages for documentation, data, development and plugins are out. So is every package of the seventh and eighth round, with all that share the first part of its name. What the first six rounds used is not known by name any more, so some may repeat.
+- Each list is sorted by the SHA-256 of the package name and read from the top until there are 30 servers, 20 clients and 15 libraries, or 150 names have been read.
+- A package is skipped if it opens no connection and no port, or needs a display, special hardware, an account, a cluster, a database server, a kernel module or a domain of its own. A package that only belongs to one that was taken is skipped too.
+- One command for each package. Nobody looks at the answer of rsSixOnly before the right answers are written down.
+- The SHA-256 of the three lists: `7bb86d9fa511508fa436a8846c21218708ea7cba9bb4fbac73f0490e556fb305` (servers), `74d430797f38e21e35e019c31285a9a21adb0e822326250ba82a6a8e1f1a2e4c` (clients), `6b240e08bbe0444ffa45bf711e54596d040bfb26ab72d1122ac3c7df96ea98dd` (libraries).
+
+Measurement:
+
+- The right answers come from plain network namespaces. The machine under test has IPv4 and IPv6 in one and only IPv6 and 127.0.0.1 in the other. A second machine next to it has a name server and servers that answer over both, logs who arrives and tries the ports that the first one opens.
+- rsSixOnly runs in the network with both, so its relay reaches these servers over real IPv6. A server that opens ports on 127.0.0.1 or ::1 only is measured with `--no-loopback4`, and its right answer comes from a network without 127.0.0.1.
+- A command that does not work with both protocols is corrected, at most two times, or left out. The number left out is reported.
+- The program is version 0.4.6 as released. The first answer to a command counts. Servers get 15 seconds in each run.
+
+What is a dependency, a false alarm, a miss or no answer is as in the eighth round. The goal is the same: no false alarm, at most one miss in 50 commands and no answer for at most one in 20.
+
 ### Tried for 0.4.6
 
 The end-to-end tests ran with the release files, as a normal user, under sudo and as root. The images are the cloud images of the distributions, in an emulated machine.
