@@ -102,6 +102,7 @@ DNS questions go to your own resolver. IPv6 connections are passed on to the rea
 ## Limits
 
 - It has not been tried on a machine that has IPv6 internet access, only with IPv6 servers on the same machine.
+- Nobody answers a program that searches the local network with multicast or broadcast, so the connection that would follow is not seen.
 - UDP packets are recorded but not passed on, so HTTP/3 and similar protocols get no answer. The dependency is still found.
 - Ping and other packets without TCP or UDP count only when the command fails without IPv4.
 - `io_uring` is reported to the command as unavailable. 32-bit programs are noticed but not checked.

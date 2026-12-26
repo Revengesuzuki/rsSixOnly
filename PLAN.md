@@ -30,6 +30,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 - **TCP to 255.255.255.255 is a finding.** `inet_addr` returns that address when it is given an IPv6 one.
 - **UDP is not passed on.** In the measurements below no dependency was missed because of it.
 - **The action compiles from `main` and downloads from a version tag.** The download is checked against `release.sha256`, and a failed check falls back to compiling.
+- **The private link has a broadcast address**, as real networks do. Programs ask the machine for it and search there.
+- **A port on a broadcast address counts**, like one on a multicast address.
+- **A search that nobody answers is no clear answer**, not even over IPv6. The interesting part, the connection to what was found, never happens here.
 - **A link-local address is not enough next to 0.0.0.0.** Other networks reach such a server over IPv4 and not over IPv6, so it is a finding. A server that chose one IPv4 address of the machine, as servers for the local network do, gets a note instead.
 - **A command that only asks the name server gets "could not check".** The reason is below, under "Tried for 0.4.2".
 - **No answer is an answer.** If nothing left the machine, or part of the run could not be watched, the exit code is 2.
@@ -58,7 +61,7 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 26 December 2026, version 0.4.2
+## State on 26 December 2026, version 0.4.3
 
 Working: both runs, the relay for TCP and DNS, all eight findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on Linux 6.8 as root and as a normal user, on x86-64 and on an emulated arm64 machine, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
@@ -89,6 +92,8 @@ Both false alarms and misses were measured against a second answer that does not
 | 0.3.0 | Test suites not used before | 43 | 0 | 0 |
 | 0.4.0 | Clients and libraries not used before | 62 | 0 | 0 |
 | 0.4.0 | Servers not used before | 32 | 1 | 0 |
+| 0.4.2 | Servers not used before, most of them for the local network | 48 | 0 | 0 |
+| 0.4.2 | Clients not used before, most of them for the local network | 15 | 0 | 1 |
 
 The numbers show what the round found before its fixes. The third round started with the program as it was in 0.2.0. The test suites, and commands that had to be corrected first, ran with later builds.
 
@@ -168,6 +173,31 @@ The right answer:
 
 False alarm, miss and no answer mean the same as in the fourth round. A note that is missing counts as a miss. The goal is the same: no false alarm, at most one miss in 50 commands and no answer for at most one in 20.
 
+#### Fifth round: the result
+
+79 commands were written. 16 of them were left out after up to two corrections: most did not work in the plain network, two need hardware, one opened its port on 127.0.0.1 only and one opened none of its own. That leaves 63, and 49 of those come from the first list.
+
+| Answer | Commands |
+|---|---|
+| Right | 61 |
+| False alarm | 0 |
+| Miss | 1 |
+| No answer | 1 |
+
+All goals were met.
+
+- Three of the answers written down beforehand were wrong. The lab looked at the open ports at the end, and three clients had closed theirs by then: an mDNS client on port 5353, a DHCP client on port 68 and a PTP client on ports 319 and 320. rsSixOnly reported these ports. The lab was changed to look while the command runs, and the short commands were recorded again. The ports are there, over IPv4 only, so the table counts the three as right. With the first record they would be false alarms.
+- The miss was a search for measuring instruments. It asks the machine for its broadcast address. The private link had none, so the program got the address of the machine itself, and the report did not mention the search. The answer was "could not check".
+- The command without an answer searches with IPv6 multicast only. The answer stays "could not check", but the text said that no connection was opened beyond this machine. Now it says what happened.
+- A test for the new broadcast address showed that a port on that address alone would have been missed. Such ports now count.
+- The rule for link-local addresses never came up. No program in this round opens a port over IPv6 on a link-local address alone.
+
+All of this is fixed in 0.4.3 and has a test. All 63 commands were run again with it: 62 right, and the IPv6 search without an answer.
+
+### Tried for 0.4.3
+
+**Linux 5.6.** The release text of 0.4.2 first said that its x86-64 file had passed the end-to-end tests on Linux 5.6. That was wrong: the run had not finished. It hangs on a kernel built without `CONFIG_PROC_CHILDREN`, because rsSixOnly could not find the processes that the command had left behind, and they went on running. 0.4.3 looks through `/proc` on such a kernel. The end-to-end tests pass there now, as root and as a normal user.
+
 ### Tried for 0.4.2
 
 **Link-local addresses.** 0.4.1 counted them so that a server for the local network is no false alarm. That opened a gap: a server on 0.0.0.0 whose only IPv6 address is link-local passed as fine. A test showed it, and 0.4.2 reports it. 22 commands with 18 real servers got the same answer from 0.4.1 and 0.4.2. One of them is an NTP server that opens its port on every address, the link-local one included. A WS-Discovery server, which serves the local network only, now gets the note.
@@ -186,7 +216,7 @@ False alarm, miss and no answer mean the same as in the fourth round. A note tha
 
 ### Claims in the README, checked for 0.4.1
 
-The end-to-end tests pass on Linux 5.6, the oldest version that the README names, and did so again with 0.4.2. The program builds with CMake 3.20.2 and Clang 18, and the unit tests pass. `io_uring` is reported as unavailable, a 32-bit program is noticed, the command runs as the caller under sudo, and the advice to use sudo appears when user namespaces are not allowed. These were checked by hand. One error message named Linux 5.5 instead of 5.6.
+The end-to-end tests pass on Linux 5.6, the oldest version that the README names. The program builds with CMake 3.20.2 and Clang 18, and the unit tests pass. `io_uring` is reported as unavailable, a 32-bit program is noticed, the command runs as the caller under sudo, and the advice to use sudo appears when user namespaces are not allowed. These were checked by hand. One error message named Linux 5.5 instead of 5.6.
 
 Not tried: a machine with IPv6 internet access, real arm64 hardware, and the download of a release in the action.
 
@@ -244,7 +274,7 @@ A user-mode Linux kernel (`make ARCH=um`) also works and runs large programs sev
 4. Write their SHA-256 sums to `release.sha256` and commit it.
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 
-v0.1.0 to v0.4.2 were made this way on 25 and 26 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
+v0.1.0 to v0.4.3 were made this way on 25 and 26 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
 
 ## Schedule
 
