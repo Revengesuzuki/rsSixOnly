@@ -144,6 +144,30 @@ Two of the three goals were missed: there was a false alarm, and 5 of 94 is a li
 - For the last one the test server cut the connection during the run without IPv4. The same command got the right answer in a second try.
 - One server was right only at second sight: the port that was compared is open over IPv6, but rsSixOnly had named another one, and that one is on IPv4 multicast only.
 
+#### Fifth round: the rules, written before the measurement
+
+The fourth round led to a new rule for link-local addresses, and only 18 servers had been tried with it. This round is mostly about programs for the local network: servers and clients that search or answer with multicast or broadcast, network games, clusters, sound over the network, DHCP, TFTP and PTP.
+
+Selection:
+
+- The packages come from Ubuntu 24.04, from all sections except net, web, mail and comm, which the fourth round used up in part. Names that came up in an earlier round are out, as far as the notes of those rounds show.
+- Two lists, each sorted by the SHA-256 of the package name: 280 packages whose description has a word such as multicast, UPnP, DHCP, multiplayer or cluster, and 1390 others that mention a server or daemon. The first list is read to the end. From the second come the first 190 after libraries and language modules are taken out.
+- A package is skipped if it opens no connection and no port, or needs a display, special hardware, an account or a kernel module.
+
+Measurement:
+
+- The program is the released file of version 0.4.2. The first answer to a working command counts.
+- The right answer of every command is written down before rsSixOnly sees the command. It comes from plain network namespaces, one with IPv4 and IPv6 and one with IPv6 only. Two machines look at the server: one on the same link and one behind a router. The packets that leave the server are recorded.
+- A command that does not work in the plain network with both protocols is corrected or left out, and the number left out is reported.
+
+The right answer:
+
+- Dependency: over IPv4 a port can be reached, or a connection is made, and in the IPv6-only network not. A server on 0.0.0.0 that only its own link can reach over IPv6 belongs here too.
+- Note: the program chose one IPv4 address of the machine and a link-local IPv6 address, or it searches over IPv4 multicast or broadcast only and does not fail without it. The report has to mention it.
+- No dependency: everything else.
+
+False alarm, miss and no answer mean the same as in the fourth round. A note that is missing counts as a miss. The goal is the same: no false alarm, at most one miss in 50 commands and no answer for at most one in 20.
+
 ### Tried for 0.4.2
 
 **Link-local addresses.** 0.4.1 counted them so that a server for the local network is no false alarm. That opened a gap: a server on 0.0.0.0 whose only IPv6 address is link-local passed as fine. A test showed it, and 0.4.2 reports it. 22 commands with 18 real servers got the same answer from 0.4.1 and 0.4.2. One of them is an NTP server that opens its port on every address, the link-local one included. A WS-Discovery server, which serves the local network only, now gets the note.
