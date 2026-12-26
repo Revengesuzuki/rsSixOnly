@@ -384,6 +384,26 @@ Measurement:
 
 What is a dependency, a false alarm, a miss or no answer is as in the eighth round. The goal is the same: no false alarm, at most one miss in 50 commands and no answer for at most one in 20.
 
+#### Ninth round: the right answers, written before rsSixOnly saw the commands
+
+- The lists were read down to number 63 (servers), 90 (clients) and 44 (libraries). 70 commands were written. Five were left out: two servers and three clients that did not start or made no connection, after up to two corrections. A few needed a third one, because a measurement had disturbed another. That leaves 30 servers, 20 clients and 15 libraries.
+- s24 is a client that the word "server" put into the first list. s17 and s28 open their ports on 127.0.0.1 or ::1 only and are measured with `--no-loopback4`.
+- The SHA-256 of the commands and answers is `ff85ce3fe556c1e59ecafa9a5f9671cf2a22f9beae379a07c0d0ddfc1f2eac3c`.
+
+| Commands | What they do | Right answer |
+|---|---|---|
+| s01, s09, s10, s12, s15, s18, s20, s22, s25, s31, s32, l06, l07, l09 | servers with a TCP port on 0.0.0.0 only, by default or because they are told to | dependency |
+| s08, s23 | servers with a UDP port on 0.0.0.0 only | dependency |
+| s16 | a server with a UDP port on 0.0.0.0 that gets a new number each time, and a directory of ports over both | dependency |
+| s17, s28 | servers on 127.0.0.1, one of them on ::1 as well, that stop without 127.0.0.1 | dependency |
+| s02, s05 to s07, s11, s13, s14, s21, s26, s27, s29, s30, l15 | servers that can be reached over both | no dependency |
+| s04, l08 | servers that open their port over IPv4 if there is IPv4 and over IPv6 if not | no dependency |
+| c05, c13 | scanners that are given an IPv4 address | dependency |
+| c03, c08 to c11, c14, c16, l04, l05, l13 | clients that look up a name and know IPv4 only | dependency |
+| s24, c01, c02, c06, c07, c12, c15, c17, c18, c20, c22, c23, l01 to l03, l10 to l12, l14 | clients that reach the same name over IPv6 | no dependency |
+
+That makes 31 with a dependency and 34 without.
+
 ### Tried for 0.4.6
 
 The end-to-end tests ran with the release files, as a normal user, under sudo and as root. The images are the cloud images of the distributions, in an emulated machine.
