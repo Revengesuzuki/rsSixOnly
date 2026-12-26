@@ -246,6 +246,10 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
         return pause(), 0;
     }
+    if (m == "serve-all") {  // wants every address it was told to use, and gives up quietly
+        int one = server(AF_INET6, 7008), two = server(AF_INET, 7008, true);
+        return one < 0 || two < 0 ? 0 : (pause(), 0);
+    }
     if (m == "hang6") {  // waits for an IPv4 network
         while (std::system("grep -q 00000000 /proc/net/route")) sleep(1);
         return server(AF_INET6, 7008) < 0;

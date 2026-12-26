@@ -348,6 +348,34 @@ int main() {
         CHECK(judge(&r, r, ctx).code() == 0);
     }
 
+    {
+        // a server that ends early and says that all is well
+        auto serves = run({{Act::Listen, T, at("::1", 5000), p}, {Act::Listen, T, at("127.0.0.1", 5000), p}});
+        serves.tcpBound = {5000}, serves.stopped = true, serves.seconds = 10;
+        auto r = run({{Act::Listen, T, at("::1", 5000), p}, {Act::Bind, T, at("127.0.0.1", 5000), p}});
+        r.tcpBound = {5000}, r.seconds = 1;
+        auto c = ctx;
+        c.loopback4 = false;
+        v = judge(&serves, r, c);
+        CHECK(v.unexplained && v.code() == 2 && v.unchecked.back().find("ended by itself") != std::string::npos);
+        auto kept = serves;
+        kept.events[{Act::Connect, U, at("127.0.0.1", 5000), p}] = 1;  // the C library sorts addresses this way
+        v = judge(&serves, r, c, nullptr, &kept);
+        CHECK(v.findings.size() == 1 && v.findings[0].kind == Kind::NoLoopback && v.findings[0].target == "127.0.0.1:5000" && v.findings[0].proto == T);
+        CHECK(judge(&serves, r, c, nullptr, &r).findings.empty());
+        r.seconds = 8;  // it would have ended with IPv4 as well
+        CHECK(judge(&serves, r, c).code() == 0);
+        // it works as soon as the machine has any IPv4 address
+        auto fine = run({{Act::Connect, T, v6, p}}), bare = run({});
+        bare.exitCode = 1;
+        bare.askedOwn.insert(p);
+        v = judge(&fine, bare, ctx, &fine);
+        CHECK(v.recovers && v.code() == 2);
+        v = judge(&fine, bare, ctx, &fine, nullptr, &bare);
+        CHECK(v.findings.size() == 1 && v.findings[0].kind == Kind::OwnAddress && v.findings[0].who == p);
+        CHECK(judge(&fine, bare, ctx, &fine, nullptr, &fine).code() == 2);  // it fails now and then
+    }
+
     // reports: names chosen by others stay data
     Verdict bad1;
     bad1.findings.push_back({Kind::Literal, "a|b<i>", T, "x\"\\\n\xff%", "why", 1});
