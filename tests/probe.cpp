@@ -57,6 +57,28 @@ static int server(int family, int port, bool loopback = false) {
     return listen(fd, 4) ? -1 : fd;
 }
 
+// Serves IPv6 on the link-local addresses only, and IPv4 on every address or on
+// those of the machine.
+static int linkLocalServer(bool every4) {
+    ifaddrs* all = nullptr;
+    getifaddrs(&all);
+    int links = 0;
+    for (auto* i = all; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_flags & IFF_LOOPBACK) continue;
+        int family = i->ifa_addr->sa_family;
+        bool link = family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&reinterpret_cast<sockaddr_in6*>(i->ifa_addr)->sin6_addr);
+        if (!link && (family != AF_INET || every4)) continue;
+        // The port is at the same place in both kinds of address.
+        reinterpret_cast<sockaddr_in*>(i->ifa_addr)->sin_port = htons(7008);
+        int fd = socket(family, SOCK_STREAM, 0), on = 1;
+        if (link) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof on);
+        if (bind(fd, i->ifa_addr, link ? sizeof(sockaddr_in6) : sizeof(sockaddr_in)) || listen(fd, 4)) return -1;
+        links += link;
+    }
+    if (every4 && server(AF_INET, 7008) < 0) return -1;
+    return links ? 0 : -1;
+}
+
 static int direct(const char* ip, bool mapped) {
     int fd = socket(mapped ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
     if (mapped) {
@@ -156,6 +178,7 @@ int main(int argc, char** argv) {
         return server(AF_INET, 7008) < 0 ? 1 : (usleep(1500000), 0);
     }
     if (m == "listen6") return server(AF_INET6, 7008) < 0;
+    if (m == "listen-link") return linkLocalServer(a == "every4") < 0;
     if (m == "listen46") return server(AF_INET, 7008) < 0 || server(AF_INET6, 7008) < 0;
     if (m == "bad-socket") {
         sockaddr_in s{};

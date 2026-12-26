@@ -146,9 +146,23 @@ int main() {
     v = judge(nullptr, run({{Act::Listen, T, at("127.0.0.1", 80), p}, {Act::Connect, T, at("127.0.0.1", 80), p}}), ctx);
     CHECK(v.code() == 2);
 
-    // a server for the local network only
-    v = judge(nullptr, run({{Act::Listen, T, at(kApp4, 5357), p}, {Act::Listen, T, at("fe80::1", 5357), p}}), ctx);
-    CHECK(v.code() == 0);
+    // over IPv6 the port is open to the local network only...
+    const Event link{Act::Listen, T, at("fe80::1", 5357), p};
+    v = judge(nullptr, run({{Act::Listen, T, at("0.0.0.0", 5357), p}, link}), ctx);
+    CHECK(v.code() == 1 && v.findings[0].target == "port 5357" && v.findings[0].evidence.find("link-local") != std::string::npos);
+    CHECK(judge(nullptr, run({{Act::Listen, T, at("0.0.0.0", 5357), p}, link, {Act::Listen, T, at(kApp6, 5357), p}}), ctx).code() == 0);
+    // ...which is only mentioned if the program chose an address over IPv4 as well
+    normal = run({{Act::Listen, T, at(kApp4, 5357), p}, link});
+    for (auto& second : {normal, run({link})}) {
+        v = judge(&normal, second, ctx);
+        CHECK(v.code() == 0 && v.notes.size() == 1 && v.notes[0].find("link-local") != std::string::npos);
+    }
+    CHECK(judge(nullptr, run({link}), ctx).notes.empty());
+    normal = run({{Act::Listen, T, at("0.0.0.0", 5357), p}, link});
+    v = judge(&normal, run({link}), ctx);
+    CHECK(v.code() == 1 && v.findings[0].evidence.find("no port but that one") != std::string::npos);
+    CHECK(judge(&normal, normal, ctx).findings.size() == 1);
+    CHECK(judge(&normal, run({link, {Act::Listen, T, at("::", 5357), p}}), ctx).code() == 0);
 
     r = run({{Act::Listen, T, at("0.0.0.0", 50051), p}});
     CHECK(judge(&r, r, ctx).findings.size() == 1 && judge(&r, r, ctx).findings[0].target == "port 50051");
