@@ -143,7 +143,7 @@ void installAndSendFilter(int ctl) {
     close(p[1]);
     if (fd < 0 || st != 0) {
         errno = err;
-        failErrno("installing the seccomp filter (Linux 5.5 or newer is needed)");
+        failErrno("installing the seccomp filter (Linux 5.6 or newer is needed)");
     }
     close(fd);
 }

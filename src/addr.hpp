@@ -25,7 +25,10 @@ struct Addr {
     socklen_t to(sockaddr_storage& ss) const;
     Scope scope() const;
     // Whether a server on this address can be reached from outside.
-    bool reachable() const { return scope() == Scope::Any || scope() == Scope::Inside || scope() == Scope::Multicast; }
+    bool reachable() const {
+        auto s = scope();
+        return s == Scope::Any || s == Scope::Inside || s == Scope::Multicast || s == Scope::LinkLocal;
+    }
     Addr host() const;            // same address, port 0
     std::string ipText() const;
     std::string text() const;     // 192.0.2.1:80 or [2001:db8::1]:80
