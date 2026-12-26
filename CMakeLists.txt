@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rsSixOnly VERSION 0.4.3 LANGUAGES CXX)
+project(rsSixOnly VERSION 0.4.4 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,6 +18,9 @@ add_library(six STATIC src/addr.cpp src/dns.cpp src/judge.cpp src/netlink.cpp sr
                        src/relay.cpp src/report.cpp src/run.cpp src/sandbox.cpp)
 target_include_directories(six PUBLIC src)
 target_compile_options(six PUBLIC -Wall -Wextra $<$<BOOL:${RSSIXONLY_WERROR}>:-Werror>)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 13)
+  target_compile_options(six PUBLIC -Wno-restrict)  # GCC 12 warns about correct code
+endif()
 
 add_executable(rssixonly src/main.cpp)
 target_link_libraries(rssixonly PRIVATE six)

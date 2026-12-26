@@ -61,9 +61,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 26 December 2026, version 0.4.3
+## State on 26 December 2026, version 0.4.4
 
-Working: both runs, the relay for TCP and DNS, all eight findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on Linux 6.8 as root and as a normal user, on x86-64 and on an emulated arm64 machine, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
+Working: both runs, the relay for TCP and DNS, all eight findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 0.4.4" and on an emulated arm64 machine, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
 ### Not tried: a machine with IPv6 internet access
 
@@ -94,6 +94,7 @@ Both false alarms and misses were measured against a second answer that does not
 | 0.4.0 | Servers not used before | 32 | 1 | 0 |
 | 0.4.2 | Servers not used before, most of them for the local network | 48 | 0 | 0 |
 | 0.4.2 | Clients not used before, most of them for the local network | 15 | 0 | 1 |
+| 0.4.3 | Servers with link-local addresses, some of them used before | 57 | 2 | 0 |
 
 The numbers show what the round found before its fixes. The third round started with the program as it was in 0.2.0. The test suites, and commands that had to be corrected first, ran with later builds.
 
@@ -194,6 +195,68 @@ All goals were met.
 
 All of this is fixed in 0.4.3 and has a test. All 63 commands were run again with it: 62 right, and the IPv6 search without an answer.
 
+#### Sixth round: servers on link-local addresses
+
+The rule for link-local addresses never came up in the fifth round, so this one looks for it. The rules for the right answer are the same as in the fifth round.
+
+- The programs come from Debian 13 and run on its own kernel. They were picked by hand: servers that can be told which address or interface to use, and servers for DHCP, routing and media in the local network. Which ones an earlier round had used was not recorded, so some may repeat.
+- 60 commands were written. Three were left out: two could not be installed next to the others, one did not start in the plain network.
+- The right answers were written down from the plain networks before rsSixOnly saw the commands. It was version 0.4.3, built from the source on Debian 13.
+
+| Kind of command | Commands |
+|---|---|
+| IPv4 on every address, IPv6 on the link-local one only | 26 |
+| Link-local address only, or next to 127.0.0.1 | 9 |
+| One chosen IPv4 address, IPv6 on the link-local one only | 2 |
+| Everything else, for example "use this interface" | 20 |
+
+| Answer | Commands |
+|---|---|
+| Right | 54 |
+| False alarm | 2 |
+| Miss | 0 |
+| No answer | 1 |
+
+The goal of no false alarm was missed. All 26 dependencies of the first kind were found, so the rule itself works with real programs. The three wrong ones had other reasons:
+
+- One server holds a UDP port on 127.0.0.1 and then asks for the same port on every address. The kernel refuses that, but rsSixOnly sees the call and not its result. It now looks at the list of sockets for this case.
+- Two commands use the same small web server. It asks DNS for the name of its link-local address before it listens. The resolver of that machine gave no answer to such a question within 15 seconds, so the port was not open when the run ended. rsSixOnly now answers questions about link-local addresses and the private link itself, as RFC 6303 asks resolvers to do.
+- One of these two takes the first address of the machine, which is a link-local one without IPv4. The report did not say so. Now it does, and it is a finding if the program was on 0.0.0.0 in the normal run.
+
+All 57 commands were run again with the fixed program: 57 right. These are the commands that led to the fixes, so this shows that they work and says nothing about new programs.
+
+Known limit: a server that opens every IPv4 address of the machine one by one looks like a server with one chosen address. It gets the note, not a finding.
+
+### Tried for 0.4.4
+
+**Other kernels and systems.** The images are the cloud images of the distributions, in an emulated machine. The end-to-end tests ran as a normal user, under sudo and as root.
+
+| System | Kernel | Normal user | sudo | root |
+|---|---|---|---|---|
+| Fedora 45, SELinux enforcing | 7.2.11 | passed | passed | passed |
+| Debian 13 | 6.12.122 | passed | passed | passed |
+| Debian 13, arm64 file on an emulated processor | 6.12.122 | passed | passed | passed |
+| Debian 12 | 6.1.0-59 | passed | passed | passed |
+| AlmaLinux 9.9, SELinux enforcing | 5.14.0-741 | passed | passed | passed |
+| Fedora 32, SELinux enforcing | 5.6.6 | passed | passed | passed |
+| Ubuntu 24.04 | 6.8.0-155 | not allowed there | passed | passed |
+
+The table is for the released files. The source builds without warnings on Debian 13 (GCC 14) and Fedora 45 (GCC 16) with their own packages, and on Ubuntu 24.04 with GCC 11, 12 and 13 and Clang 18.
+
+What came up:
+
+- `ping` failed in the normal run for everybody but root. Fedora, AlmaLinux and Debian 13 let every user ping, with a setting that a new network does not have. rsSixOnly now copies it, and the one for low ports.
+- With `net.ipv6.conf.all.disable_ipv6=1` on the machine the program works. With `ipv6.disable=1` at boot it cannot, and the message now says so.
+- GCC 12 printed three warnings about correct code. They are off for GCC 12 and older.
+
+**The README and the messages, read as if for the first time.**
+
+- A wrong option printed 30 lines of help, and the reason was above them. Now it is the reason and two lines.
+- `--for 5m` meant five seconds, and `--host-port http` complained about an address. Both now say what is wrong.
+- The advice to use sudo now contains the whole command, because plain `sudo` does not find a program in the user's own directories. It no longer appears when sudo would not help.
+- A server without `--for` looked as if the program hangs. After ten seconds a line explains it.
+- The README now says how to install the ready program, how to use a pipe, on which systems the program was tried, and that the private network answers pings itself.
+
 ### Tried for 0.4.3
 
 **Linux 5.6.** The release text of 0.4.2 first said that its x86-64 file had passed the end-to-end tests on Linux 5.6. That was wrong: the run had not finished. It hangs on a kernel built without `CONFIG_PROC_CHILDREN`, because rsSixOnly could not find the processes that the command had left behind, and they went on running. 0.4.3 looks through `/proc` on such a kernel. The end-to-end tests pass there now, as root and as a normal user.
@@ -249,9 +312,10 @@ The DNS parser took three million damaged packets with the address and undefined
 
 Next, in this order:
 
-1. Try the program on a machine with IPv6 internet access when one is at hand.
-2. Try the release download in the action. That is possible only when the repository is public.
-3. From 21 January on, audit and fix only.
+1. Real programs under `--no-loopback4`, which no round has measured.
+2. Try the program on a machine with IPv6 internet access when one is at hand.
+3. Try the release download in the action. That is possible only when the repository is public.
+4. From 21 January on, audit and fix only.
 
 Known gaps:
 
@@ -266,6 +330,8 @@ The end-to-end tests skip themselves (exit 77) when the kernel has no IPv6. A sm
 
 A user-mode Linux kernel (`make ARCH=um`) also works and runs large programs several times faster. It needs `HOST_FP_SIZE` raised in `arch/x86/um/user-offsets.c` on processors with AMX, stops at the host's limit of open files, and now and then hangs. Restart it after some ten programs. The last test before a release belongs in QEMU.
 
+Cloud images of the distributions work as well and bring their own kernel, compiler and security settings. A seed image with an ssh key is all they need. Two machines with 1800 MB each fit into 8 GB, three do not.
+
 ## Making a release
 
 1. Raise the version in `CMakeLists.txt`.
@@ -274,7 +340,7 @@ A user-mode Linux kernel (`make ARCH=um`) also works and runs large programs sev
 4. Write their SHA-256 sums to `release.sha256` and commit it.
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 
-v0.1.0 to v0.4.3 were made this way on 25 and 26 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
+v0.1.0 to v0.4.4 were made this way on 25 and 26 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
 
 ## Schedule
 

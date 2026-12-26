@@ -25,7 +25,11 @@ The command runs twice, first normally and then on a network that has only IPv6.
 
 ## Install
 
-Each [release](https://github.com/Revengesuzuki/rsSixOnly/releases) has a ready program that needs no libraries. Make it executable and run it.
+Each [release](https://github.com/Revengesuzuki/rsSixOnly/releases) has a ready program that needs no libraries, one for x86-64 and one for arm64 (`aarch64`):
+
+```sh
+sudo install -m 755 rssixonly-linux-x86_64 /usr/local/bin/rssixonly
+```
 
 To build it yourself, you need CMake 3.20 and a C++20 compiler:
 
@@ -35,11 +39,21 @@ cmake --build build
 sudo cmake --install build
 ```
 
-It needs Linux 5.6 or newer with IPv6 turned on, and has been tried on 5.6 and 6.8. Your own internet connection does not need IPv6. If the program says that it is not permitted to create a network, use `sudo -E env "PATH=$PATH" rssixonly -- command`. The command itself still runs as you.
+It needs Linux 5.6 or newer. The tests pass on Fedora 32 (Linux 5.6) and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04, each with its own kernel. The program builds with GCC 11 or newer and with Clang 18.
+
+Your own internet connection does not need IPv6, only the kernel does. A machine started with `ipv6.disable=1` cannot run it.
+
+Ubuntu 24.04 and some other systems do not let normal users create a network. The program then ends with "could not check" and "Permission denied" or "Operation not permitted". Use `sudo -E env "PATH=$PATH" rssixonly -- command`. The command itself still runs as you.
 
 ## What to run
 
-Give it something that reaches out or that opens a port. A server does not end by itself, so stop it after some seconds:
+Give it something that reaches out or that opens a port. The command is started directly, without a shell. For a pipe or several commands, use `sh -c`:
+
+```sh
+rssixonly -- sh -c './fetch.sh | ./parse'
+```
+
+A server does not end by itself. `--for 10` ends each run after ten seconds:
 
 ```sh
 rssixonly --for 10 -- ./server --port 8080
@@ -104,7 +118,7 @@ DNS questions go to your own resolver. IPv6 connections are passed on to the rea
 - It has not been tried on a machine that has IPv6 internet access, only with IPv6 servers on the same machine.
 - Nobody answers a program that searches the local network with multicast or broadcast, so the connection that would follow is not seen.
 - UDP packets are recorded but not passed on, so HTTP/3 and similar protocols get no answer. The dependency is still found.
-- Ping and other packets without TCP or UDP count only when the command fails without IPv4.
+- Ping and other packets without TCP or UDP count only when the command fails without IPv4. The private network answers a ping itself, whether the destination exists or not.
 - `io_uring` is reported to the command as unavailable. 32-bit programs are noticed but not checked.
 - Names come from `/etc/hosts` and DNS. mDNS and other name services are off.
 - If files from the first run stop the second, let the command clean up after itself.
