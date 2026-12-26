@@ -201,6 +201,8 @@ void quietLink() {
     // Without this the link-local address stays unusable for a second.
     put("/proc/sys/net/ipv6/conf/default/accept_dad", "0");
     put("/proc/sys/net/ipv6/conf/default/dad_transmits", "0");
+    // The machine's own setting may be to have none.
+    put("/proc/sys/net/ipv6/conf/default/addr_gen_mode", "0");
 }
 
 void overlay(const std::string& from, const char* onto) {
@@ -249,6 +251,7 @@ Fd boundSocket(int type, const Addr& a) {
         nl::defaultVia("eth0", *Addr::parse(kGate6));
         if (o.ipv4) nl::defaultVia("eth0", *Addr::parse(kGate4));
         if (!o.loopback4) nl::removeLoopback4();
+        nl::waitForLinkLocal("eth0");
         for (auto& a : o.hostPorts) {
             if (!a.v6 && !o.loopback4) continue;
             Fd s = boundSocket(SOCK_STREAM, a);

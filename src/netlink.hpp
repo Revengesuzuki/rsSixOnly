@@ -12,6 +12,7 @@ void up(const std::string& name);
 void address(const std::string& name, const Addr& a, int prefix);
 void defaultVia(const std::string& name, const Addr& gateway);
 void removeLoopback4();
+void waitForLinkLocal(const std::string& name);  // two seconds at most
 void everythingIsLocal(bool v6);  // lets this namespace accept connections to any address
 
 }  // namespace six::nl

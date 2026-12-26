@@ -5,8 +5,10 @@
 #include <linux/rtnetlink.h>
 #include <linux/veth.h>
 #include <net/if.h>
+#include <unistd.h>
 
 #include <cstring>
+#include <fstream>
 #include <vector>
 
 #include "util.hpp"
@@ -71,12 +73,18 @@ size_t width(const Addr& a) { return a.v6 ? 16 : 4; }
 
 void makeVeth(const std::string& name, const std::string& peer, int peerNamespace) {
     Request r(RTM_NEWLINK, NLM_F_CREATE | NLM_F_EXCL);
-    r.body(ifinfomsg{});
+    // Two different numbers, because the kernel can take a second to notice that
+    // the link is up if both ends have the same one. Small numbers may belong to
+    // tunnel interfaces that the kernel adds to every new network.
+    ifinfomsg here{}, there{};
+    here.ifi_index = 6601;
+    there.ifi_index = 6602;
+    r.body(here);
     r.attr(IFLA_IFNAME, name.c_str(), name.size() + 1);
     size_t info = r.open(IFLA_LINKINFO);
     r.attr(IFLA_INFO_KIND, "veth", 5);
     size_t data = r.open(IFLA_INFO_DATA), p = r.open(VETH_INFO_PEER);
-    r.body(ifinfomsg{});
+    r.body(there);
     r.attr(IFLA_IFNAME, peer.c_str(), peer.size() + 1);
     r.attr(IFLA_NET_NS_FD, &peerNamespace, sizeof peerNamespace);
     r.close(p);
@@ -117,6 +125,18 @@ void removeLoopback4() {
     uint8_t a[4] = {127, 0, 0, 1};
     r.attr(IFA_LOCAL, a, 4);
     r.send("removing 127.0.0.1");
+}
+
+// The kernel adds the address, and the route for multicast, in its own time after
+// the link came up. A program that starts earlier cannot use them.
+void waitForLinkLocal(const std::string& name) {
+    for (int i = 0; i < 1000; ++i) {
+        std::ifstream f("/proc/self/net/if_inet6");
+        std::string ip, number, prefix, scope, flags, interface;
+        while (f >> ip >> number >> prefix >> scope >> flags >> interface)
+            if (interface == name && ip.starts_with("fe80") && !(std::stoul(flags, nullptr, 16) & IFA_F_TENTATIVE)) return;
+        usleep(2000);
+    }
 }
 
 void defaultVia(const std::string& name, const Addr& g) {

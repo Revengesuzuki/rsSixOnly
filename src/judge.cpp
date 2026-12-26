@@ -190,24 +190,34 @@ struct Judge {
     // which has the same port each time, from test servers, checks at startup and
     // UDP clients that choose where they send from.
     void listeners(const Run& r, const Run* other, bool fromNormal) {
-        std::set<std::pair<Proto, uint16_t>> six, brief;
+        std::set<std::pair<Proto, uint16_t>> six, brief, link;
         for (auto& [e, n] : r.events) {
             if (!server(e) || !e.addr.v6) continue;
             // Some servers open a port over IPv6 only to see whether it is free.
             std::pair port{e.proto, e.addr.port};
             auto it = r.open.find(port);
             if (it != r.open.end() && it->second.v4 >= 5 && it->second.both * 2 < it->second.v4) brief.insert(port);
-            else six.insert(port), v.seen6 += fromNormal ? 0 : n;
+            else (e.addr.scope() == Scope::LinkLocal ? link : six).insert(port), v.seen6 += fromNormal ? 0 : n;
         }
         for (auto& [e, n] : r.events) {
             if (!server(e) || e.addr.v6 || six.contains({e.proto, e.addr.port}) || ignored(e.addr.ipText(), e.addr.port)) continue;
+            // A link-local address serves the local network only. That is enough
+            // next to one chosen address or a group, but not next to 0.0.0.0.
+            bool local = link.contains({e.proto, e.addr.port});
+            if (local && e.addr.scope() != Scope::Any) {
+                if (e.addr.scope() == Scope::Inside)
+                    notes.insert(e.who + " opened port " + std::to_string(e.addr.port) + " over IPv6 on a link-local address only. Other networks cannot reach it there.");
+                continue;
+            }
             // A run that ended before any port was open says nothing about ports.
-            bool none = !other || std::ranges::none_of(other->events, [&](auto& p) { return server(p.first) && p.first.proto == e.proto; });
+            bool none = !other || std::ranges::none_of(other->events, [&](auto& p) {
+                return server(p.first) && p.first.proto == e.proto && !(local && p.first.addr.scope() == Scope::LinkLocal);
+            });
             if (fromNormal && !none) continue;
             if (asked(r, e) && (none || asked(*other, e)))
                 add(Kind::Listener, "port " + std::to_string(e.addr.port), e,
-                    "Bound to " + e.addr.ipText() + (brief.contains({e.proto, e.addr.port}) ? ", and the same port did not stay open over IPv6." : ", and nothing listened on the same port over IPv6.") +
-                        (fromNormal ? " Seen in the normal run; without IPv4 the program opened no port." : ""), n);
+                    "Bound to " + e.addr.ipText() + (local ? ", and over IPv6 only on a link-local address, which other networks cannot reach." : brief.contains({e.proto, e.addr.port}) ? ", and the same port did not stay open over IPv6." : ", and nothing listened on the same port over IPv6.") +
+                        (fromNormal ? " Seen in the normal run; without IPv4 the program opened no port" + std::string(local ? " but that one." : ".") : ""), n);
             else if (e.proto == Proto::Tcp)
                 notes.insert(e.who + " listened on IPv4 only, on a port that is different in each run. Not counted.");
         }
