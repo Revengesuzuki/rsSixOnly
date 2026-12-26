@@ -26,9 +26,10 @@ struct Lookup {
     std::set<Addr> a, aaaa;
 };
 
-// How often a port was found open over IPv4, and over IPv6 at the same time.
+// How often a port was found open over IPv4, over IPv6 at the same time, and on
+// 127.0.0.1 alone.
 struct Seen {
-    int v4 = 0, both = 0;
+    int v4 = 0, both = 0, loopback = 0;
 };
 
 // Everything one run of the command showed.

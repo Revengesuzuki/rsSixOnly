@@ -3,6 +3,7 @@
 
 #include <poll.h>
 
+#include <algorithm>
 #include <cctype>
 
 #include "util.hpp"
@@ -88,9 +89,18 @@ std::vector<uint8_t> question(uint16_t id, const std::string& name, uint16_t typ
     return q;
 }
 
-std::vector<uint8_t> localhost(std::span<const uint8_t> packet) {
+std::vector<uint8_t> local(std::span<const uint8_t> packet) {
+    // Some resolvers leave these questions without an answer for a long time.
+    static const char* nameless[] = {".8.e.f.ip6.arpa", ".9.e.f.ip6.arpa", ".a.e.f.ip6.arpa", ".b.e.f.ip6.arpa",
+                                     ".6.0.0.0.6.6.0.0.8.b.d.0.1.0.0.2.ip6.arpa", ".6.66.100.in-addr.arpa"};
     auto m = parse(packet);
-    if (!m || m->response || (m->name != "localhost" && !m->name.ends_with(".localhost"))) return {};
+    if (!m || m->response) return {};
+    if (std::ranges::any_of(nameless, [&](auto zone) { return m->name.ends_with(zone); })) {
+        auto r = question(m->id, m->name, m->type);
+        if (!r.empty()) r[2] = 0x85, r[3] = 0x83;  // there is no such name
+        return r;
+    }
+    if (m->name != "localhost" && !m->name.ends_with(".localhost")) return {};
     auto r = question(m->id, m->name, m->type);
     if (r.empty()) return {};
     r[2] = 0x81;

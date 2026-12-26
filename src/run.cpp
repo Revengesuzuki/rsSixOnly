@@ -5,7 +5,9 @@
 #include <sys/epoll.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
+#include <iostream>
 
 #include "observer.hpp"
 #include "relay.hpp"
@@ -23,6 +25,17 @@ void onSignal(int sig) {
 }
 
 bool interrupted() { return over; }
+
+// A server never ends, and a first look at this program is often one with a
+// server that seems to hang.
+static void explainWaiting(const Run& run) {
+    static bool said = false;
+    if (said || std::ranges::none_of(run.events, [](auto& p) {
+            return (p.first.act == Act::Listen || p.first.act == Act::UdpBind) && p.first.addr.reachable();
+        })) return;
+    said = true;
+    std::cerr << "rssixonly: the command opened a port and is still running. Ctrl-C ends this run. With --for 10, each run ends after 10 seconds.\n";
+}
 
 Run runCommand(const RunOptions& o) {
     using Clock = std::chrono::steady_clock;
@@ -50,6 +63,7 @@ Run runCommand(const RunOptions& o) {
             run.stopped = true;
             if (!isatty(0)) box.signalCommand(SIGINT);  // a terminal has told the command already
         }
+        if (o.stopAfter == 0 && !ctrlC && now - start >= std::chrono::seconds(10)) explainWaiting(run);
         bool enough = over || (o.stopAfter > 0 && now - start >= std::chrono::seconds(o.stopAfter));
         if (enough && sent == 0) box.signalCommand(SIGTERM), sent = 1, asked = now, run.stopped = true;
         if (sent == 1 && now - asked >= std::chrono::seconds(5)) box.signalCommand(SIGKILL), sent = 2;

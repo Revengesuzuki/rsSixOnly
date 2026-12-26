@@ -49,15 +49,20 @@ struct Usage : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-Addr parseTarget(const std::string& s) {
+uint16_t parsePort(const std::string& option, const std::string& s) {
+    char* end = nullptr;
+    unsigned long port = std::strtoul(s.c_str(), &end, 10);
+    if (s.empty() || s[0] < '0' || s[0] > '9' || *end || port == 0 || port > 65535) throw Usage(option + " needs a port number, got \"" + s + "\"");
+    return uint16_t(port);
+}
+
+Addr parseTarget(const std::string& option, const std::string& form, const std::string& s) {
     auto c = s.rfind(':');
-    if (c == std::string::npos) throw Usage("expected ADDRESS:PORT, got " + s);
     std::string host = s.substr(0, c);
     if (host.size() > 2 && host.front() == '[' && host.back() == ']') host = host.substr(1, host.size() - 2);
-    char* end = nullptr;
-    unsigned long port = std::strtoul(s.c_str() + c + 1, &end, 10);
-    auto a = Addr::parse(host, uint16_t(port));
-    if (!a || *end || port == 0 || port > 65535) throw Usage("expected ADDRESS:PORT, got " + s);
+    auto a = c == std::string::npos ? std::nullopt : Addr::parse(host);
+    if (!a) throw Usage(option + " needs " + form + ", got \"" + s + "\"");
+    a->port = parsePort(option, s.substr(c + 1));
     return *a;
 }
 
@@ -230,19 +235,20 @@ int real(int argc, char** argv, Output& out) {
         if (a == "--once") once = true;
         else if (a == "--no-loopback4") loopback4 = false;
         else if (a == "--for") {
-            o.stopAfter = std::atoi(value(a).c_str());
-            if (o.stopAfter <= 0) throw Usage("--for needs a number of seconds");
+            std::string n = value(a);
+            if (n.empty() || n.size() > 6 || n.find_first_not_of("0123456789") != std::string::npos || (o.stopAfter = std::stoi(n)) == 0)
+                throw Usage("--for needs a whole number of seconds, got \"" + n + "\"");
         } else if (a == "--ignore") ctx.ignore.insert(value(a));
         else if (a == "--dns") {
             std::string d = value(a);
             auto plain = Addr::parse(d, 53);
-            o.resolvers = {plain ? *plain : parseTarget(d)};
+            o.resolvers = {plain ? *plain : parseTarget(a, "an IP address", d)};
         } else if (a == "--connect-to") {
             std::string s = value(a);
             auto eq = s.find('=');
-            if (eq == std::string::npos) throw Usage("--connect-to needs NAME=ADDRESS:PORT");
-            o.connectTo[s.substr(0, eq)] = parseTarget(s.substr(eq + 1));
-        } else if (a == "--host-port") hostPorts.insert(parseTarget("127.0.0.1:" + value(a)).port);
+            if (eq == std::string::npos) throw Usage("--connect-to needs NAME=ADDRESS:PORT, got \"" + s + "\"");
+            o.connectTo[s.substr(0, eq)] = parseTarget(a, "NAME=ADDRESS:PORT", s.substr(eq + 1));
+        } else if (a == "--host-port") hostPorts.insert(parsePort(a, value(a)));
         else if (a == "--json") jsonFile = value(a);
         else if (a.starts_with("-")) throw Usage("unknown option " + a);
         else break;
@@ -319,12 +325,16 @@ int main(int argc, char** argv) {
     try {
         return real(argc, argv, out);
     } catch (const Usage& e) {
-        std::cerr << "rssixonly: " << e.what() << "\n\n" << kUsage;
+        std::cerr << "rssixonly: " << e.what() << "\n  Usage: rssixonly [options] -- command [args...]\n  rssixonly --help lists the options.\n";
         return 2;
     } catch (const SetupError& e) {
         problem = std::string("could not check: ") + e.what();
         std::cerr << "rssixonly: " << problem << "\n";
-        if (geteuid() != 0) std::cerr << "  If this system blocks unprivileged user namespaces, run it with sudo.\n";
+        // ENOSPC is what a system says that allows no user namespaces at all.
+        bool rights = problem.ends_with(std::strerror(EPERM)) || problem.ends_with(std::strerror(EACCES)) || problem.ends_with(std::strerror(ENOSPC));
+        if (geteuid() != 0 && rights)
+            std::cerr << "  Some systems do not let normal users create a network. This works there, and the command still runs as you:\n"
+                         "  sudo -E env \"PATH=$PATH\" " << argv[0] << " ...\n";
     } catch (const std::exception& e) {
         problem = e.what();
         std::cerr << "rssixonly: " << problem << "\n";

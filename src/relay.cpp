@@ -129,7 +129,7 @@ void Relay::answerDns(int fd, const Addr& at) {
     ssize_t n = recvfrom(fd, b, sizeof b, 0, reinterpret_cast<sockaddr*>(&q->peer), &q->peerLen);
     if (n <= 0) return;
     run_.udpArrived.insert(at);
-    if (auto own = dns::localhost({b, size_t(n)}); !own.empty()) {
+    if (auto own = dns::local({b, size_t(n)}); !own.empty()) {
         sendto(fd, own.data(), own.size(), 0, reinterpret_cast<sockaddr*>(&q->peer), q->peerLen);
         return;
     }

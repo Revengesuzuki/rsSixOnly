@@ -25,8 +25,9 @@ struct Message {
 std::optional<Message> parse(std::span<const uint8_t> packet);
 std::vector<uint8_t> question(uint16_t id, const std::string& name, uint16_t type);
 
-// The answer to a question about localhost (RFC 6761), empty for other names.
-std::vector<uint8_t> localhost(std::span<const uint8_t> packet);
+// The answer to a question about localhost (RFC 6761), or about the names of
+// addresses that exist only on the private link (RFC 6303). Empty for the rest.
+std::vector<uint8_t> local(std::span<const uint8_t> packet);
 
 // Asks one resolver directly. nullopt means no usable answer came back.
 std::optional<std::vector<Addr>> ask(const Addr& resolver, const std::string& name, uint16_t type);

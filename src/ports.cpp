@@ -41,7 +41,7 @@ std::optional<Addr> address(const std::string& hex, bool v6) {
 }  // namespace
 
 void lookAtPorts(const SocketTables& tables, Run& run) {
-    std::set<std::pair<Proto, uint16_t>> open[2];
+    std::set<std::pair<Proto, uint16_t>> open[2], loopback;
     for (size_t i = 0; i < tables.size(); ++i) {
         if (!tables[i]) return;
         bool udp = i >= 2;
@@ -53,7 +53,11 @@ void lookAtPorts(const SocketTables& tables, Run& run) {
             std::string number, local, remote, state;
             in >> number >> local >> remote >> state;
             if (state != (udp ? "07" : "0A") || !remote.ends_with(":0000")) continue;
-            if (auto a = address(local, i % 2); a && a->port && a->reachable()) open[a->v6].emplace(udp ? Proto::Udp : Proto::Tcp, a->port);
+            auto a = address(local, i % 2);
+            if (!a || !a->port) continue;
+            std::pair port{udp ? Proto::Udp : Proto::Tcp, a->port};
+            if (a->reachable()) open[a->v6].insert(port);
+            else if (!a->v6) loopback.insert(port);
         }
     }
     for (auto& p : open[0]) {
@@ -61,6 +65,8 @@ void lookAtPorts(const SocketTables& tables, Run& run) {
         ++seen.v4;
         seen.both += open[1].contains(p);
     }
+    for (auto& p : loopback)
+        if (!open[0].contains(p)) ++run.open[p].loopback;
 }
 
 }  // namespace six

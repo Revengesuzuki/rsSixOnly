@@ -206,6 +206,27 @@ void quietLink() {
     put("/proc/sys/net/ipv6/conf/default/addr_gen_mode", "0");
 }
 
+// A new network starts with the kernel's own answer to who may ping and who may
+// open a low port. Many systems let everybody ping.
+struct Permissions {
+    static constexpr const char* kPing = "/proc/sys/net/ipv4/ping_group_range";
+    static constexpr const char* kLowPorts = "/proc/sys/net/ipv4/ip_unprivileged_port_start";
+    unsigned long from = 1, to = 0;
+    std::string lowPorts;
+
+    static Permissions ofThisMachine() {
+        Permissions p;
+        std::ifstream(kPing) >> p.from >> p.to;
+        std::ifstream(kLowPorts) >> p.lowPorts;
+        return p;
+    }
+    void apply(gid_t gid) const {
+        // A normal user's namespace knows no group but the user's own.
+        if (from <= gid && gid <= to) put(kPing, std::to_string(gid) + " " + std::to_string(gid));
+        if (!lowPorts.empty()) put(kLowPorts, lowPorts);
+    }
+};
+
 void overlay(const std::string& from, const char* onto) {
     if (from.empty()) return;
     char real[4096];
@@ -235,13 +256,14 @@ Fd boundSocket(int type, const Addr& a) {
     return s;
 }
 
-[[noreturn]] void commandProcess(const Sandbox::Options& o, const Caller& caller, int ctl, int ready, int go) {
+[[noreturn]] void commandProcess(const Sandbox::Options& o, const Caller& caller, const Permissions& rights, int ctl, int ready, int go) {
     try {
         prctl(PR_SET_PDEATHSIG, SIGKILL);
         if (unshare(CLONE_NEWNET | CLONE_NEWNS) < 0) failErrno("creating a network namespace");
         if (mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) < 0) failErrno("making mounts private");
-        if (access("/proc/sys/net/ipv6/conf", F_OK) != 0) throw SetupError("this kernel has IPv6 turned off");
+        if (access("/proc/sys/net/ipv6/conf", F_OK) != 0) throw SetupError("this kernel runs without IPv6 (ipv6.disable=1 at boot does that)");
         quietLink();
+        rights.apply(caller.uid ? caller.gid : getegid());
         nl::up("lo");
         char b = 1;
         if (write(ready, &b, 1) != 1 || read(go, &b, 1) != 1) _exit(125);  // the helper already reported
@@ -326,7 +348,7 @@ void reapLeftovers() {
     }
 }
 
-[[noreturn]] void helperProcess(const Sandbox::Options& o, const Caller& caller, int ctl) {
+[[noreturn]] void helperProcess(const Sandbox::Options& o, const Caller& caller, const Permissions& rights, int ctl) {
     pid_t cmd = -1;
     try {
         // No death signal here: when rsSixOnly is killed, the end of the control
@@ -349,7 +371,7 @@ void reapLeftovers() {
         if (cmd == 0) {
             close(ready[0]);
             close(go[1]);
-            commandProcess(o, caller, ctl, ready[1], go[0]);
+            commandProcess(o, caller, rights, ctl, ready[1], go[0]);
         }
         sigprocmask(SIG_BLOCK, &chld, &old);
         // Ctrl-C belongs to the command. The helper stays to clean up.
@@ -411,6 +433,7 @@ void reapLeftovers() {
 Sandbox::Sandbox(const Options& o) {
     int sp[2];
     const Caller caller = Caller::find();
+    const Permissions rights = Permissions::ofThisMachine();
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sp) < 0) failErrno("socketpair");
     ctl_.reset(sp[0]);
     Fd theirs(sp[1]);
@@ -419,7 +442,7 @@ Sandbox::Sandbox(const Options& o) {
     if (helper_ < 0) failErrno("fork");
     if (helper_ == 0) {
         close(sp[0]);
-        helperProcess(o, caller, sp[1]);
+        helperProcess(o, caller, rights, sp[1]);
     }
     theirs.reset();
     // The relay needs two descriptors for each connection. The command keeps the
