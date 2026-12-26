@@ -146,6 +146,10 @@ int main() {
     v = judge(nullptr, run({{Act::Listen, T, at("127.0.0.1", 80), p}, {Act::Connect, T, at("127.0.0.1", 80), p}}), ctx);
     CHECK(v.code() == 2);
 
+    // a server for the local network only
+    v = judge(nullptr, run({{Act::Listen, T, at(kApp4, 5357), p}, {Act::Listen, T, at("fe80::1", 5357), p}}), ctx);
+    CHECK(v.code() == 0);
+
     r = run({{Act::Listen, T, at("0.0.0.0", 50051), p}});
     CHECK(judge(&r, r, ctx).findings.size() == 1 && judge(&r, r, ctx).findings[0].target == "port 50051");
     auto other = run({{Act::Listen, T, at("0.0.0.0", 50052), p}});
@@ -223,6 +227,10 @@ int main() {
     normal = run({{Act::Connect, T, v6, p}});
     v = judge(&normal, run({}), ctx);
     CHECK(v.code() == 2 && v.unchecked.size() == 1 && v.unchecked[0].find("Only the normal run") == 0);
+
+    // a program that only asks the name server
+    v = judge(nullptr, run({{Act::Send, U, at(kGate6, 53), p}}), ctx);
+    CHECK(v.code() == 2 && v.unchecked[0].find("name server") != std::string::npos);
 
     // a failed command without a normal run to compare with
     r = run({{Act::Connect, T, v6, p}});
