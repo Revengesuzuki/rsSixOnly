@@ -56,7 +56,7 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 26 December 2026, version 0.4.0
+## State on 26 December 2026, version 0.4.1
 
 Working: both runs, the relay for TCP and DNS, all eight findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on Linux 6.8 as root and as a normal user, on x86-64 and on an emulated arm64 machine, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
@@ -85,6 +85,8 @@ Both false alarms and misses were measured against a second answer that does not
 | 0.3.0 | Clients not used before | 205 | 0 | 4 |
 | 0.3.0 | Servers not used before | 181 | 0 | 1 |
 | 0.3.0 | Test suites not used before | 43 | 0 | 0 |
+| 0.4.0 | Clients and libraries not used before | 62 | 0 | 0 |
+| 0.4.0 | Servers not used before | 32 | 1 | 0 |
 
 The numbers show what the round found before its fixes. The third round started with the program as it was in 0.2.0. The test suites, and commands that had to be corrected first, ran with later builds.
 
@@ -120,6 +122,31 @@ What counts:
 - No answer: rsSixOnly says "could not check" about a command that works in the plain network. These are counted on their own.
 
 The goal is no false alarm, at most one miss in 50 commands and no answer for at most one in 20.
+
+#### Fourth round: the result
+
+112 commands were written, 42 instead of 40 for the clients. 18 of them did not work in the plain network and were left out, after up to two corrections: 7 clients, 3 libraries and 8 servers. That leaves 94.
+
+| Answer | Commands |
+|---|---|
+| Right | 88 |
+| False alarm | 1 |
+| Miss | 0 |
+| No answer | 5 |
+
+Two of the three goals were missed: there was a false alarm, and 5 of 94 is a little more than one in 20.
+
+- The false alarm was a server for the local network. It opens its port on the link-local address only, and rsSixOnly did not count that address. Fixed in 0.4.1 with a test, and the same server was run again.
+- Three commands without an answer ask nothing but the name server. A failed lookup looks the same, so the answer stays "could not check". The text said that no connection was opened, which was wrong. It now names the name server.
+- One command without an answer used an address from a block for documentation, which the test network has and real networks do not.
+- For the last one the test server cut the connection during the run without IPv4. The same command got the right answer in a second try.
+- One server was right only at second sight: the port that was compared is open over IPv6, but rsSixOnly had named another one, and that one is on IPv4 multicast only.
+
+### Claims in the README, checked for 0.4.1
+
+The end-to-end tests pass on Linux 5.6, the oldest version that the README names. The program builds with CMake 3.20.2 and Clang 18, and the unit tests pass. `io_uring` is reported as unavailable, a 32-bit program is noticed, the command runs as the caller under sudo, and the advice to use sudo appears when user namespaces are not allowed. These were checked by hand. One error message named Linux 5.5 instead of 5.6.
+
+Not tried: a machine with IPv6 internet access, real arm64 hardware, and the download of a release in the action.
 
 26 of the 43 test suites in the third round ended with "could not check":
 
@@ -175,7 +202,7 @@ A user-mode Linux kernel (`make ARCH=um`) also works and runs large programs sev
 4. Write their SHA-256 sums to `release.sha256` and commit it.
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 
-v0.1.0 to v0.4.0 were made this way on 25 and 26 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
+v0.1.0 to v0.4.1 were made this way on 25 and 26 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
 
 ## Schedule
 

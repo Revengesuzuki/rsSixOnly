@@ -35,7 +35,7 @@ cmake --build build
 sudo cmake --install build
 ```
 
-It needs Linux 5.6 or newer with IPv6 turned on, and has been tried on 6.8. Your own internet connection does not need IPv6. If the program says that it is not permitted to create a network, use `sudo -E env "PATH=$PATH" rssixonly -- command`. The command itself still runs as you.
+It needs Linux 5.6 or newer with IPv6 turned on, and has been tried on 5.6 and 6.8. Your own internet connection does not need IPv6. If the program says that it is not permitted to create a network, use `sudo -E env "PATH=$PATH" rssixonly -- command`. The command itself still runs as you.
 
 ## What to run
 
