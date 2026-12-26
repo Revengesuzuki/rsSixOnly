@@ -19,7 +19,7 @@ IPv6 address never looked up: api.example.com:443 (tcp)
 rssixonly: 1 IPv4 dependency
 ```
 
-The command runs twice, first normally and then on a network that has only IPv6. It can be written in any language, and nothing has to be rebuilt. If it fails only without IPv4 and nothing shows why, it may run a third time, with an IPv4 address that leads nowhere.
+The command runs twice, first normally and then on a network that has only IPv6. It can be written in any language, and nothing has to be rebuilt. If it fails only without IPv4 and nothing shows why, it may run again to find the reason, for example with an IPv4 address that leads nowhere.
 
 > Still in development. Linux only, on x86-64 and arm64. The arm64 build has passed the tests in an emulator, not yet on real hardware.
 
@@ -39,7 +39,7 @@ cmake --build build
 sudo cmake --install build
 ```
 
-It needs Linux 5.6 or newer. The tests pass on Fedora 32 (Linux 5.6) and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04, each with its own kernel. The program builds with GCC 11 or newer and with Clang 18.
+It needs Linux 5.6 or newer. The tests pass on Fedora 32 (Linux 5.6) and 45 and on Debian 13, each with its own kernel. Version 0.4.4 also passed on Debian 12, AlmaLinux 9 and Ubuntu 24.04. The program builds with GCC 11 or newer and with Clang 18.
 
 Your own internet connection does not need IPv6, only the kernel does. A machine started with `ipv6.disable=1` cannot run it.
 
@@ -61,7 +61,11 @@ rssixonly --for 10 -- ./server --port 8080
 
 Ctrl-C also works. The first one ends the current run of the command, and pressing it twice in the same run ends everything without a result.
 
-A test suite that only talks to 127.0.0.1 ends with "could not check". IPv6-only machines have 127.0.0.1 too, so there was nothing to learn.
+A test suite that only talks to 127.0.0.1 ends with "could not check". IPv6-only machines have 127.0.0.1 too, so there was nothing to learn. If your program also has to work where 127.0.0.1 is missing, add `--no-loopback4`. Then connections to 127.0.0.1 and ports on it count as well, and ::1 is an answer:
+
+```sh
+rssixonly --no-loopback4 -- ./run-tests.sh
+```
 
 The command does not see services on your machine, such as a database. Let it reach one by its TCP port:
 
@@ -75,7 +79,7 @@ rssixonly --host-port 5432 -- ./run-tests.sh
 
 | Code | Meaning |
 |---|---|
-| 0 | outside connections or open ports were seen, and none depends on IPv4 |
+| 0 | outside connections or open ports were seen, and none depends on IPv4 (with `--no-loopback4` those inside the machine count too) |
 | 1 | at least one IPv4 dependency |
 | 2 | could not check |
 
@@ -89,10 +93,11 @@ rssixonly --host-port 5432 -- ./run-tests.sh
 | Listens on IPv4 only | Nothing listened on the same port over IPv6, or IPv4 was open to every network and IPv6 only on a link-local address. | `listens-on-ipv4-only` |
 | Name server asked over IPv4 only | The program ignored the name server with an IPv6 address. | `name-server-over-ipv4-only` |
 | 127.0.0.1 used only with another IPv4 address | The program got to 127.0.0.1 again once the machine had any IPv4 address. With `AI_ADDRCONFIG`, glibc does not return 127.0.0.1 on a machine that has no other IPv4 address. | `loopback-needs-ipv4-address` |
+| 127.0.0.1 needed | Only with `--no-loopback4`. The program used 127.0.0.1 and did not do the same over IPv6, or the command worked again once 127.0.0.1 was back. | `loopback-ipv4-needed` |
 | Destination has no IPv6 address | Not your code, but the connection still dies. | `destination-without-ipv6` |
 | Destination refuses IPv6 | The server accepts connections over IPv4 only. Your machine needs IPv6 of its own to see this. | `destination-refuses-ipv6` |
 
-A program that tries IPv6 and also IPv4 is not reported, and neither is anything on 127.0.0.1, with the one exception in the table. A finding is a dependency, which is not always a mistake: some libraries document IPv4 as their default. `--ignore NAME` hides a destination and `--ignore :PORT` a port.
+A program that tries IPv6 and also IPv4 is not reported, and neither is anything on 127.0.0.1, with the exceptions in the table. A finding is a dependency, which is not always a mistake: some libraries document IPv4 as their default. `--ignore NAME` hides a destination and `--ignore :PORT` a port.
 
 `--json FILE` also writes the result to a file, with all findings. The terminal shows the first five of one kind for each program.
 
