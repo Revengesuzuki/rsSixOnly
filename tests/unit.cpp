@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <algorithm>
 #include <cstdio>
 #include <sstream>
 
@@ -278,6 +279,46 @@ int main() {
     normal = r;
     CHECK(judge(&normal, r, ctx).code() == 0);
 
+    {
+        // --no-loopback4
+        Context gone = ctx;
+        gone.loopback4 = false;
+        const Addr lo = at("127.0.0.1", 6379), lo6 = at("::1", 6379);
+        auto served = run({{Act::Listen, T, lo, p}, {Act::Connect, T, lo, "client"}});
+        auto tried = run({{Act::Bind, T, lo, p}, {Act::Connect, T, lo, "client"}});
+        v = judge(&served, tried, gone);
+        CHECK(v.code() == 1 && v.findings.size() == 2 && v.findings[0].kind != v.findings[1].kind);
+        CHECK(judge(&served, tried, ctx).code() == 2);
+        // both loopback addresses: one is enough
+        auto two = run({{Act::Bind, T, lo, p}, {Act::Listen, T, lo6, p}, {Act::Connect, T, lo6, "client"}, {Act::Connect, T, lo, "client"}});
+        CHECK(judge(&served, two, gone).code() == 0);
+        CHECK(judge(&served, two, ctx).code() == 2);
+        // nobody ever answered at that port
+        auto idle = run({{Act::Connect, T, lo, p}, {Act::Listen, T, lo6, p}}), other = run({{Act::Connect, T, at("127.0.0.1", 9), p}, {Act::Listen, T, lo6, p}});
+        CHECK(judge(&other, other, gone).code() == 0);
+        CHECK(judge(&idle, idle, gone).code() == 1);
+        // a failure that only 127.0.0.1 cures
+        auto broken = run({});
+        broken.exitCode = 1;
+        v = judge(&served, broken, gone);
+        CHECK(v.code() == 2 && v.unexplained);
+        v = judge(&served, broken, gone, nullptr, &served);
+        CHECK(v.code() == 1 && v.findings[0].kind == Kind::NoLoopback && v.findings[0].target == "127.0.0.1:6379" && !v.unexplained);
+        CHECK(judge(&served, broken, gone, nullptr, &broken).code() == 2);
+        // one of two ports is lost
+        auto pair = run({{Act::Listen, T, at("0.0.0.0", 80), p}, {Act::Listen, T, at("::", 81), p}}), rest = run({{Act::Listen, T, at("::", 81), p}});
+        v = judge(&pair, rest, ctx);
+        CHECK(v.code() == 1 && v.findings.size() == 1 && v.findings[0].target == "port 80");
+        auto moved = run({{Act::Listen, T, at("::", 81), p}, {Act::Listen, T, at("0.0.0.0", 82), p}});
+        moved.tcpBound.insert(82);
+        CHECK(std::ranges::none_of(judge(&pair, moved, ctx).findings, [](auto& f) { return f.target == "port 80"; }));
+        rest.exitCode = 1;
+        CHECK(judge(&pair, rest, ctx).findings.empty());
+        rest.exitCode = 0, pair.stopped = rest.stopped = true;
+        CHECK(judge(&pair, rest, ctx).findings.empty());  // too short to tell
+        pair.open[{T, 80}] = {30, 0};
+        CHECK(judge(&pair, rest, ctx).code() == 1);
+    }
     {
         // 127.0.0.1 is out of reach without another IPv4 address
         const Addr db = at("127.0.0.1", 5432);

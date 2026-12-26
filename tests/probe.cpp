@@ -193,6 +193,10 @@ int main(int argc, char** argv) {
     if (m == "listen4-config") {  // like servers that resolve their address with AI_ADDRCONFIG
         addrinfo h{}, *r = nullptr;
         h.ai_flags = AI_ADDRCONFIG;
+        if (a == "extra") {  // the port is one of two, and the program goes on without it
+            if (getaddrinfo("0.0.0.0", "7008", &h, &r) == 0) server(AF_INET, 7008);
+            return server(AF_INET6, 7009) < 0;
+        }
         return getaddrinfo("0.0.0.0", "7008", &h, &r) ? 3 : server(AF_INET, 7008) < 0;
     }
     if (m == "listen-any-port") return server(AF_INET, 0) < 0;
@@ -247,6 +251,26 @@ int main(int argc, char** argv) {
         return server(AF_INET6, 7008) < 0;
     }
     if (m == "loopback") return server(AF_INET, 7008, true) < 0 ? 1 : (direct("127.0.0.1", false), 0);
+    if (m == "loopback-both") {  // serves whatever loopback address there is, and connects by name
+        int four = server(AF_INET, 7008, true), fd = socket(AF_INET6, SOCK_STREAM, 0);
+        sockaddr_in6 s{};
+        s.sin6_family = AF_INET6;
+        s.sin6_port = htons(7008);
+        s.sin6_addr = in6addr_loopback;
+        if ((bind(fd, reinterpret_cast<sockaddr*>(&s), sizeof s) || listen(fd, 4)) && four < 0) return 1;
+        return connect(socket(AF_INET6, SOCK_STREAM, 0), reinterpret_cast<sockaddr*>(&s), sizeof s) ? 4 : 0;
+    }
+    if (m == "loopback-client") {  // a server for all addresses, and a client that knows 127.0.0.1 only
+        int fd = socket(AF_INET6, SOCK_STREAM, 0);
+        sockaddr_in6 s{};
+        s.sin6_family = AF_INET6;
+        s.sin6_port = htons(7007);
+        if (bind(fd, reinterpret_cast<sockaddr*>(&s), sizeof s) || listen(fd, 4)) return 1;
+        direct("127.0.0.1", false);
+        return 0;  // goes on without an answer
+    }
+    if (m == "loopback-any-port") return server(AF_INET, 0, true) < 0;
+    if (m == "loopback-missing") return direct("127.0.0.1", false), server(AF_INET6, 7008) < 0;  // nobody ever answers there
     if (m == "addrconfig") {  // the C library hides 127.0.0.1 when there is no other IPv4 address
         addrinfo h{}, *r = nullptr;
         h.ai_flags = AI_ADDRCONFIG;
