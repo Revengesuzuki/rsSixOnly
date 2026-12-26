@@ -230,6 +230,8 @@ int main(int argc, char** argv) {
         {{}, {"listen4-check6"}, 1, "Listens on IPv4 only: port 7008", ""},
         {{}, {"listen-link", "every4"}, 1, "over IPv6 only on a link-local address", "opened no port"},
         {{}, {"listen-link"}, 0, "on a link-local address only", "Listens on"},
+        {{}, {"search", "4"}, 2, "with IPv4 broadcast only, port 7008", "dependency"},
+        {{}, {"search", "6"}, 2, "only searched the local network", "opened no connection"},
         {{}, {"dns4"}, 1, "Name server asked over IPv4 only", "fails in the normal run"},
         {{}, {"listen6"}, 0, kFine, ""},
         {{}, {"listen46"}, 0, kFine, ""},

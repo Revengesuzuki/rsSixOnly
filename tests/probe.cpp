@@ -79,6 +79,29 @@ static int linkLocalServer(bool every4) {
     return links ? 0 : -1;
 }
 
+// Searches the local network: over IPv4 at the broadcast address of each
+// interface, or over IPv6 with multicast.
+static int search(bool v6) {
+    ifaddrs* all = nullptr;
+    getifaddrs(&all);
+    int sent = 0, on = 1;
+    for (auto* i = all; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_flags & IFF_LOOPBACK || i->ifa_addr->sa_family != (v6 ? AF_INET6 : AF_INET)) continue;
+        int fd = socket(v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
+        setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof on);
+        sockaddr_in6 s6{};
+        s6.sin6_family = AF_INET6;
+        s6.sin6_port = htons(7008);
+        s6.sin6_scope_id = if_nametoindex(i->ifa_name);
+        inet_pton(AF_INET6, "ff02::fb", &s6.sin6_addr);
+        sockaddr_in s4{};
+        if (!v6) s4 = *reinterpret_cast<sockaddr_in*>(i->ifa_broadaddr);
+        s4.sin_port = htons(7008);
+        sent += (v6 ? sendto(fd, "x", 1, 0, reinterpret_cast<sockaddr*>(&s6), sizeof s6) : sendto(fd, "x", 1, 0, reinterpret_cast<sockaddr*>(&s4), sizeof s4)) == 1;
+    }
+    return v6 && !sent;
+}
+
 static int direct(const char* ip, bool mapped) {
     int fd = socket(mapped ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
     if (mapped) {
@@ -178,6 +201,7 @@ int main(int argc, char** argv) {
         return server(AF_INET, 7008) < 0 ? 1 : (usleep(1500000), 0);
     }
     if (m == "listen6") return server(AF_INET6, 7008) < 0;
+    if (m == "search") return search(a == "6");
     if (m == "listen-link") return linkLocalServer(a == "every4") < 0;
     if (m == "listen46") return server(AF_INET, 7008) < 0 || server(AF_INET6, 7008) < 0;
     if (m == "bad-socket") {

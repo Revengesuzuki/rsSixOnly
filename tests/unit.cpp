@@ -191,10 +191,13 @@ int main() {
     // multicast
     r = run({{Act::UdpBind, U, at("239.255.255.250", 1900), p}});
     CHECK(judge(nullptr, r, ctx).findings.size() == 1);
+    // a port on the broadcast address
+    CHECK(judge(nullptr, run({{Act::UdpBind, U, at("100.66.6.255", 9000), p}}), ctx).findings.size() == 1);
     r = run({{Act::Send, U, at("224.0.0.251", 5353), p}});
     CHECK(judge(nullptr, r, ctx).notes.size() == 1);
     r = run({{Act::Send, U, at("224.0.0.251", 5353), p}, {Act::Send, U, at("ff02::fb", 5353), p}});
     CHECK(judge(nullptr, r, ctx).notes.empty());
+    CHECK(judge(nullptr, r, ctx).unchecked[0].find("only searched the local network") != std::string::npos);
     normal = run({{Act::Send, U, at("224.0.0.251", 5353), p}});
     r = run({});
     r.exitCode = 1;
