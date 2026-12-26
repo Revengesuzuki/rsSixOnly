@@ -60,9 +60,12 @@ int main() {
     loop[12] = 0xc0;
     loop[13] = 12;
     CHECK(!dns::parse(loop));
-    auto l = dns::parse(dns::localhost(dns::question(9, "app.localhost", dns::kAaaa)));
+    auto l = dns::parse(dns::local(dns::question(9, "app.localhost", dns::kAaaa)));
     CHECK(l && l->id == 9 && l->response && l->addresses.size() == 1 && l->addresses[0].ipText() == "::1");
-    CHECK(dns::localhost(q).empty());
+    CHECK(dns::local(q).empty());
+    l = dns::parse(dns::local(dns::question(9, "4.3.2.1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.e.f.ip6.arpa", 12)));
+    CHECK(l && l->response && l->rcode == 3 && l->type == 12);
+    CHECK(dns::local(dns::question(9, "1.0.0.127.in-addr.arpa", 12)).empty());
 
     // a program that tries both families is fine
     auto v = judge(nullptr, run({{Act::Connect, T, v4, p}, {Act::Connect, T, v6, p}}), ctx);
@@ -188,6 +191,25 @@ int main() {
     CHECK(judge(nullptr, brief, ctx).code() == 0);
     brief.open[{T, 80}] = {2, 0};  // too short to tell
     CHECK(judge(nullptr, brief, ctx).code() == 0);
+    // Asked for all addresses, but holds the port on 127.0.0.1 only.
+    auto taken = run({{Act::UdpBind, U, at("127.0.0.1", 111), p}, {Act::UdpBind, U, at("0.0.0.0", 111), p}, {Act::Listen, T, at("::", 111), p}});
+    CHECK(judge(nullptr, taken, ctx).code() == 1);
+    taken.open[{U, 111}] = {0, 0, 20};
+    CHECK(judge(nullptr, taken, ctx).code() == 0);
+    taken.open[{U, 111}] = {1, 0, 20};
+    CHECK(judge(nullptr, taken, ctx).code() == 1);
+    // The first address of the machine: IPv4 with IPv4, link-local without.
+    auto lone = run({{Act::Listen, T, at("fe80::1", 80), p}}), both = run({{Act::Listen, T, at("fe80::1", 80), p}, {Act::Listen, T, at("::", 80), p}});
+    auto any4 = run({{Act::Listen, T, at("0.0.0.0", 80), p}}), own4 = run({{Act::Listen, T, at(kApp4, 80), p}});
+    v = judge(&any4, lone, ctx);
+    CHECK(v.code() == 1 && v.findings[0].evidence.find("other networks") != std::string::npos);
+    CHECK(judge(&any4, both, ctx).code() == 0);
+    lone.events[{Act::Listen, T, at("::", 81), p}]++;
+    v = judge(&any4, lone, ctx);
+    CHECK(v.code() == 1 && v.findings[0].evidence.find("opened no port") == std::string::npos);
+    lone.events.erase({Act::Listen, T, at("::", 81), p});
+    v = judge(&own4, lone, ctx);
+    CHECK(v.code() == 0 && v.notes.size() == 1);
     // multicast
     r = run({{Act::UdpBind, U, at("239.255.255.250", 1900), p}});
     CHECK(judge(nullptr, r, ctx).findings.size() == 1);

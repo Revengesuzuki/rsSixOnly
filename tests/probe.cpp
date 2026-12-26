@@ -200,6 +200,16 @@ int main(int argc, char** argv) {
         close(server(AF_INET6, 7008));
         return server(AF_INET, 7008) < 0 ? 1 : (usleep(1500000), 0);
     }
+    if (m == "listen4-taken") {  // UDP on 127.0.0.1, which keeps the same port from being opened on every address
+        for (in_addr_t ip : {INADDR_LOOPBACK, INADDR_ANY}) {
+            sockaddr_in s{};
+            s.sin_family = AF_INET;
+            s.sin_port = htons(7008);
+            s.sin_addr.s_addr = htonl(ip);
+            if ((bind(socket(AF_INET, SOCK_DGRAM, 0), reinterpret_cast<sockaddr*>(&s), sizeof s) == 0) != (ip == INADDR_LOOPBACK)) return 1;
+        }
+        return server(AF_INET6, 7008) < 0 ? 1 : (usleep(1500000), 0);
+    }
     if (m == "listen6") return server(AF_INET6, 7008) < 0;
     if (m == "search") return search(a == "6");
     if (m == "listen-link") return linkLocalServer(a == "every4") < 0;
@@ -280,6 +290,16 @@ int main(int argc, char** argv) {
         if (fd < 0) return 3;
         return sendto(fd, "12345678", 8, 0, reinterpret_cast<sockaddr*>(&s), sizeof s) == 8 || a != "must" ? 0 : 5;
     }
+    if (m == "ping") {  // the way that needs no special right on most systems
+        int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+        sockaddr_in s{};
+        s.sin_family = AF_INET;
+        inet_pton(AF_INET, "8.8.8.8", &s.sin_addr);
+        char b[64];
+        if (fd < 0) return 3;
+        return sendto(fd, "\x08\0\0\0\0\0\0\1", 8, 0, reinterpret_cast<sockaddr*>(&s), sizeof s) == 8 && recv(fd, b, sizeof b, 0) >= 8 ? 0 : 5;
+    }
+    if (m == "low-port") return server(AF_INET6, 81) < 0;
     if (m == "kill-group") return kill(0, SIGTERM), pause(), 0;
     if (m == "leave") {
         if (fork() == 0) {

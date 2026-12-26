@@ -167,6 +167,8 @@ int main(int argc, char** argv) {
     uint16_t dnsPort = 0, echoPort = 0, port = 7007;
     if (real) {
         six::nl::up("lo");
+        std::ofstream("/proc/sys/net/ipv4/ping_group_range") << "0 2147483647";
+        std::ofstream("/proc/sys/net/ipv4/ip_unprivileged_port_start") << "80";
         for (auto ip : {"198.51.100.17", "2001:db8:5::17", "2001:db8:5::18", "2001:db8:5::19"}) six::nl::address("lo", *Addr::parse(ip), ip[0] == '2' ? 128 : 32);
         for (auto ip : {"198.51.100.17", "2001:db8:5::17"}) std::thread(echoServer, bound(SOCK_STREAM, port, ip)).detach();
     }
@@ -228,6 +230,7 @@ int main(int argc, char** argv) {
         {{}, {"listen4-config"}, 1, "the program opened no port", ""},
         {{}, {"listen-any-port"}, 2, "different in each run", "Listens on IPv4 only"},
         {{}, {"listen4-check6"}, 1, "Listens on IPv4 only: port 7008", ""},
+        {{}, {"listen4-taken"}, 0, kFine, "Listens on"},
         {{}, {"listen-link", "every4"}, 1, "over IPv6 only on a link-local address", "opened no port"},
         {{}, {"listen-link"}, 0, "on a link-local address only", "Listens on"},
         {{}, {"search", "4"}, 2, "with IPv4 broadcast only, port 7008", "dependency"},
@@ -266,8 +269,13 @@ int main(int argc, char** argv) {
         if (!getenv("SUDO_UID"))  // under sudo the command is not root and may not do this
             cases.push_back({{}, {"raw"}, 2, "probe sent packets without TCP or UDP", "used directly"}),
             cases.push_back({{}, {"raw", "must"}, 1, "used directly: 8.8.8.8", "TCP or UDP"});
+        cases.push_back({{}, {"low-port"}, 0, kFine, "fails in the normal run"});
         cases.push_back({{}, {"own-name"}, 2, "nothing to check", "only without IPv4"});
         cases.push_back({{}, {"any", "silent.test"}, 0, "used the IPv4 address", "fails in the normal run"});
+    }
+    if (int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_ICMP); fd >= 0) {  // where everybody may ping
+        close(fd);
+        cases.push_back({{}, {"ping"}, 1, "used directly: 8.8.8.8", "fails in the normal run"});
     }
     int bad = 0;
     for (auto& c : cases) {
