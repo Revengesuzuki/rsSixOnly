@@ -186,6 +186,19 @@ struct Judge {
         }
     }
 
+    // A TCP port that the normal run opened by number, and that the run without
+    // IPv4 never opened or tried to. Other ports may be there. A program that
+    // chooses its numbers itself has another one instead.
+    static bool lost(const Run& normal, const Run& r, const Event& e) {
+        if (e.act != Act::Listen || !normal.tcpBound.contains(e.addr.port) || r.tcpBound.contains(e.addr.port)) return false;
+        // A run that failed has other reasons to open fewer ports.
+        if (normal.stopped != r.stopped || normal.exitCode != r.exitCode) return false;
+        // Stopped after a few seconds, r may not have got that far.
+        auto it = normal.open.find({e.proto, e.addr.port});
+        if (normal.stopped && (it == normal.open.end() || it->second.v4 + it->second.loopback < 20)) return false;
+        return std::ranges::none_of(r.tcpBound, [&](uint16_t port) { return port && !normal.tcpBound.contains(port); });
+    }
+
     // Reports what r opened on IPv4 only. The other run helps to tell a service,
     // which has the same port each time, from test servers, checks at startup and
     // UDP clients that choose where they send from.
@@ -225,11 +238,12 @@ struct Judge {
             bool none = !other || std::ranges::none_of(other->events, [&](auto& p) {
                 return server(p.first) && p.first.proto == e.proto && !(local && p.first.addr.scope() == Scope::LinkLocal);
             });
-            if (fromNormal && !none && !moved) continue;
-            if (asked(r, e) && (none || asked(*other, e)))
+            bool gone = fromNormal && !none && !moved && lost(r, *other, e);
+            if (fromNormal && !none && !moved && !gone) continue;
+            if (asked(r, e) && (none || gone || asked(*other, e)))
                 add(Kind::Listener, "port " + std::to_string(e.addr.port), e,
                     "Bound to " + e.addr.ipText() + (local ? ", and over IPv6 only on a link-local address, which other networks cannot reach." : brief.contains({e.proto, e.addr.port}) ? ", and the same port did not stay open over IPv6." : ", and nothing listened on the same port over IPv6.") +
-                        (fromNormal && none ? " Seen in the normal run; without IPv4 the program opened no port" + std::string(local ? " but that one." : ".") : ""), n);
+                        (fromNormal && none ? " Seen in the normal run; without IPv4 the program opened no port" + std::string(local ? " but that one." : ".") : gone ? " Seen in the normal run; without IPv4 the program did not try to open it." : ""), n);
             else if (e.proto == Proto::Tcp)
                 notes.insert(e.who + " listened on IPv4 only, on a port that is different in each run. Not counted.");
         }
@@ -247,7 +261,7 @@ struct Judge {
             });
         };
         for (auto& [e, n] : normal.events) {
-            if (e.proto == Proto::Udp && e.act == Act::Connect) continue;  // resolvers do that to sort addresses
+            if (e.act == Act::Bind || (e.proto == Proto::Udp && e.act == Act::Connect)) continue;  // resolvers do the latter to sort addresses
             if (e.addr.v6 || e.addr.scope() != Scope::Loopback || !r.askedOwn.contains(e.who) || ignored(e.addr.ipText(), e.addr.port)) continue;
             bool fixed = uses(spare, e, true) && !uses(r, e, true);
             if (fixed || (uses(spare, e, false) && !uses(r, e, false)))
@@ -255,6 +269,56 @@ struct Judge {
                     "The command works once this machine has any IPv4 address, even one that leads nowhere. "
                     "getaddrinfo with AI_ADDRCONFIG does not return 127.0.0.1 without one.", n);
         }
+    }
+
+    static bool local4(const Event& e) { return !e.addr.v6 && e.addr.scope() == Scope::Loopback; }
+    static bool opens(const Event& e) { return e.act == Act::Listen || e.act == Act::UdpBind; }
+
+    // --no-loopback4: what the program did at 127.0.0.1 now counts, unless it did
+    // the same over IPv6.
+    void withoutLoopback(const Run& r) {
+        const Run& full = normal ? *normal : r;
+        auto opened = [](const Run& run, const Event& e) {
+            return std::ranges::any_of(run.events, [&](auto& p) { return opens(p.first) && p.first.proto == e.proto && p.first.addr.port == e.addr.port; });
+        };
+        for (auto& [e, n] : r.events) {
+            if (e.addr.v6 && e.addr.scope() == Scope::Loopback && (opens(e) || e.act == Act::Send || (e.act == Act::Connect && e.proto == Proto::Tcp))) v.seen6 += n;
+            if (!local4(e) || e.addr.port == 0 || ignored(e.addr.ipText(), e.addr.port)) continue;
+            if (e.act == Act::Bind || e.act == Act::UdpBind) {
+                bool six = std::ranges::any_of(r.events, [&](auto& p) { return opens(p.first) && p.first.addr.v6 && p.first.proto == e.proto && p.first.addr.port == e.addr.port; });
+                if (!six && opened(full, e))
+                    add(Kind::Listener, "port " + std::to_string(e.addr.port), e, "Bound to " + e.addr.ipText() + ", and nothing listened on the same port over IPv6.", n);
+            } else if (e.act == Act::Send || (e.act == Act::Connect && e.proto == Proto::Tcp)) {
+                bool six = std::ranges::any_of(r.events, [&](auto& p) { return outbound(p.first) && p.first.addr.v6 && p.first.proto == e.proto && p.first.who == e.who && p.first.addr.port == e.addr.port; });
+                // Nobody ever answered there: nothing is lost.
+                auto it = full.open.find({e.proto, e.addr.port});
+                bool answered = !normal || opened(full, e) || (it != full.open.end() && it->second.v4 + it->second.loopback > 0);
+                if (!six && answered) add(Kind::NoLoopback, e.addr.text(), e, "The program did not try the same port over IPv6.", n);
+            }
+        }
+        if (!normal) return;
+        for (auto& [e, n] : normal->events) {
+            if (!local4(e) || ignored(e.addr.ipText(), e.addr.port) || !lost(*normal, r, e)) continue;
+            bool six = std::ranges::any_of(normal->events, [&](auto& p) { return opens(p.first) && p.first.addr.v6 && p.first.proto == e.proto && p.first.addr.port == e.addr.port; });
+            if (!six) add(Kind::Listener, "port " + std::to_string(e.addr.port), e, "Bound to " + e.addr.ipText() + " in the normal run. Without it the program did not try to open the port.", n);
+        }
+    }
+
+    // The command failed, and it works again as soon as 127.0.0.1 is back. Names
+    // the programs that used it.
+    void missedLoopback(const Run& r, const Run& kept) {
+        const std::string why = "The command fails without 127.0.0.1 and works again with it, on a network that has only IPv6 otherwise.";
+        for (bool all : {false, true}) {
+            for (auto& [e, n] : kept.events) {
+                if (!local4(e) || e.act == Act::Bind || ignored(e.addr.ipText(), e.addr.port)) continue;
+                if (e.proto == Proto::Udp && e.act == Act::Connect && !all) continue;  // often only an address check
+                bool six = std::ranges::any_of(r.events, [&](auto& p) { return p.first.act == e.act && p.first.addr.v6 && p.first.proto == e.proto && p.first.who == e.who && p.first.addr.port == e.addr.port; });
+                if (six && !all) continue;
+                add(Kind::NoLoopback, e.addr.port && normal && normal->events.contains(e) ? e.addr.text() : e.addr.ipText(), e, why, n);
+            }
+            if (!v.findings.empty()) return;
+        }
+        add(Kind::NoLoopback, "127.0.0.1", {Act::Connect, Proto::Other, *Addr::parse("127.0.0.1"), "the command"}, why, 1);
     }
 
     static bool server(const Event& e) {
@@ -279,6 +343,7 @@ const char* title(Kind k) {
         case Kind::NameServer: return "Name server asked over IPv4 only";
         case Kind::NoIpv6Address: return "Destination has no IPv6 address";
         case Kind::Loopback: return "127.0.0.1 used only with another IPv4 address";
+        case Kind::NoLoopback: return "127.0.0.1 needed";
     }
     return "";
 }
@@ -292,7 +357,7 @@ std::set<std::string> namesToCheck(const Run* normal, const Run& sixOnly) {
     return out;
 }
 
-Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* spare) {
+Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* spare, const Run* kept) {
     Judge j{ctx, normal, {}, {}, {}, {}};
     if (!r.started) {
         j.v.unchecked.push_back("The command could not be started.");
@@ -323,6 +388,7 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* sp
             if (!again) j.contact(*normal, e, n, true);
         }
     j.nameServers(r);
+    if (!ctx.loopback4) j.withoutLoopback(r);
     // A command that had to be stopped is fine if the normal run did not end by itself either.
     auto works = [&](const Run& run) { return run.stopped ? normal->stopped : run.exitCode == 0; };
     bool fails = normal && works(*normal) && !works(r);
@@ -333,6 +399,7 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* sp
     j.listeners(r, normal, false);
     if (normal) j.listeners(*normal, &r, true);
     bool recovers = fails && spare && works(*spare);
+    if (fails && kept && works(*kept) && j.v.findings.empty()) j.missedLoopback(r, *kept);
     if (recovers && j.v.findings.empty()) j.loopback(*normal, r, *spare);
     j.v.unexplained = fails && j.v.findings.empty();
 
@@ -373,14 +440,14 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* sp
             if (search && !serves)
                 j.v.unchecked.push_back("The command only searched the local network with multicast or broadcast. Nobody answers there, so what it does with an answer was not seen.");
             else j.v.unchecked.push_back(std::string(!any      ? "The command used neither TCP nor UDP"
-                                                : !beyond ? "The command only talked to this machine itself, which works without IPv4 as well"
+                                                : !beyond ? (ctx.loopback4 ? "The command only talked to this machine itself, which works without IPv4 as well" : "The command only looked at this machine itself")
                                                 : !more   ? "The command only asked the name server"
                                                           : "The command opened no connection beyond this machine and no server port") +
                                     ", so there was nothing to check.");
         }
         if (fails)
             j.v.unchecked.push_back((r.stopped ? std::string("The command had to be stopped") : "The command failed (exit " + std::to_string(r.exitCode) + ")") +
-                                    " only without IPv4, and no IPv4 use was seen that explains it. " +
+                                    (ctx.loopback4 ? " only without IPv4, and no IPv4 use was seen that explains it. " : " only without IPv4 and 127.0.0.1, and nothing was seen that explains it. ") +
                                     (recovers ? "It worked again with an IPv4 address that leads nowhere, so it may look for an address of its own."
                                               : "Files that the first run left behind can also cause this."));
         if (!normal && r.exitCode != 0 && !r.stopped)

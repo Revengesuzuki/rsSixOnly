@@ -53,7 +53,7 @@ struct Known {
     std::optional<bool> hasA, hasAaaa;
 };
 
-enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address, Refused, NameServer, Loopback };
+enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address, Refused, NameServer, Loopback, NoLoopback };
 
 struct Finding {
     Kind kind;
@@ -78,11 +78,13 @@ struct Context {
     std::map<Addr, std::string> hostsFile;
     std::set<Addr> own;            // addresses of the machine itself
     std::set<std::string> ignore;  // names, addresses or :port
+    bool loopback4 = true;         // false: 127.0.0.1 is gone in the run without IPv4
 };
 
 // spare is a run without IPv4 on a machine that still has an IPv4 address, which
 // leads nowhere. It is only worth making after an unexplained failure.
-Verdict judge(const Run* normal, const Run& sixOnly, const Context& ctx, const Run* spare = nullptr);
+// kept is a run without IPv4 that has 127.0.0.1, for when sixOnly does not.
+Verdict judge(const Run* normal, const Run& sixOnly, const Context& ctx, const Run* spare = nullptr, const Run* kept = nullptr);
 std::set<std::string> namesToCheck(const Run* normal, const Run& sixOnly);
 const char* title(Kind k);
 

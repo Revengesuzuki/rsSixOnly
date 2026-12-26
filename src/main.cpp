@@ -25,12 +25,14 @@ constexpr const char* kUsage = R"(usage: rssixonly [options] -- command [args...
 
 Runs the command twice, first normally and then with no IPv4 network, and
 reports which of its connections depend on IPv4. After a failure that nothing
-explains, it runs a third time with an IPv4 address that leads nowhere.
+explains, it runs again to find the reason, for example with an IPv4 address
+that leads nowhere.
 
 options:
   --once               skip the normal run
   --for SECONDS        stop the command after this long (for servers)
-  --no-loopback4       remove 127.0.0.1 in the second run too
+  --no-loopback4       remove 127.0.0.1 in the second run too, and report what
+                       needed it
   --ignore WHAT        do not report a name, an address or a :port (repeatable)
   --connect-to N=A:P   send connections for name N to address A, port P
   --dns ADDR           ask this resolver instead of the one in /etc/resolv.conf
@@ -304,12 +306,21 @@ int real(int argc, char** argv, Output& out) {
         if (auto a = dns::ask(o.resolvers[0], name, dns::kAaaa)) k.hasAaaa = !a->empty();
         ctx.known[name] = k;
     }
+    ctx.loopback4 = loopback4;
+    std::optional<Run> kept;
     Verdict v = judge(n, six, ctx);
+    if (v.unexplained && !loopback4) {
+        std::cerr << "rssixonly: the same with 127.0.0.1\n";
+        o.sandbox.loopback4 = true;
+        o.sandbox.hosts = files.hosts(false, true);
+        kept = run();
+        v = judge(n, six, ctx, nullptr, &*kept);
+    }
     if (v.unexplained && !six.askedOwn.empty()) {
         std::cerr << "rssixonly: the same with an IPv4 address that leads nowhere\n";
         o.sandbox.spare4 = true;
         spare = run();
-        v = judge(n, six, ctx, &*spare);
+        v = judge(n, six, ctx, &*spare, kept ? &*kept : nullptr);
     }
     std::fflush(stdout);
     print(std::cerr, v);

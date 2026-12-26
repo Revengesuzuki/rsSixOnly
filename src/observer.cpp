@@ -132,7 +132,8 @@ void Observer::record(Act act, int tid, int sock, const Addr& given) {
         bool outside = s == Scope::External || s == Scope::TestNet;
         if (proto == Proto::Udp && a.port != 0 && !outside) act = Act::UdpBind;
         else if (proto == Proto::Tcp && a.port != 0) run_.tcpBound.insert(a.port);
-        if (act == Act::Bind && !outside) return;
+        // The Listen that follows says more, but there is none if 127.0.0.1 is gone.
+        if (act == Act::Bind && !outside && (s != Scope::Loopback || proto != Proto::Tcp)) return;
     }
     run_.events[{act, proto, a, who(tgid)}]++;
     if (act == Act::Connect || act == Act::Send) onOutbound_(proto, a);
