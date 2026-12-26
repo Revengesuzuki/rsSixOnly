@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -293,11 +294,31 @@ void serveSocket(int ctl, const Packet& q) {
     sendPacket(ctl, r, s.get());
 }
 
+std::vector<pid_t> children() {
+    std::vector<pid_t> out;
+    const std::string self = std::to_string(getpid());
+    if (std::ifstream f("/proc/self/task/" + self + "/children"); f) {
+        for (pid_t p; f >> p;) out.push_back(p);
+        return out;
+    }
+    // A kernel without CONFIG_PROC_CHILDREN has no such list.
+    std::error_code none;
+    for (auto& entry : std::filesystem::directory_iterator("/proc", none)) {
+        std::string pid = entry.path().filename(), stat, state, parent;
+        if (pid.find_first_not_of("0123456789") != std::string::npos) continue;
+        std::ifstream f(entry.path() / "stat");
+        std::getline(f, stat);
+        // The name of the program is in brackets and can hold anything.
+        std::istringstream rest(stat.substr(stat.rfind(')') + 1));
+        if (rest >> state >> parent && parent == self) out.push_back(pid_t(std::stol(pid)));
+    }
+    return out;
+}
+
 // Everything the command left behind is now a child of the helper.
 void reapLeftovers() {
     for (int round = 0; round < 100; ++round) {
-        std::ifstream f("/proc/self/task/" + std::to_string(getpid()) + "/children");
-        for (pid_t p; f >> p;) kill(p, SIGKILL);
+        for (pid_t p : children()) kill(p, SIGKILL);
         pid_t r;
         while ((r = waitpid(-1, nullptr, WNOHANG)) > 0) {}
         if (r < 0) return;
