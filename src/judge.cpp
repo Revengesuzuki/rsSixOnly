@@ -343,7 +343,7 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* sp
         if (normal && network(*normal) && !network(r)) {
             if (!fails) j.v.unchecked.push_back("Only the normal run used the network. Files that it left behind may have kept the second run from doing the same.");
         } else if (j.v.seen6 == 0 && !fails) {
-            bool any = false, beyond = false, more = false;
+            bool any = false, beyond = false, more = false, search = false, serves = false;
             for (auto* run : {normal, &r}) {
                 if (!run) continue;
                 any |= !run->events.empty() || !run->lookups.empty();
@@ -351,9 +351,16 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* sp
                     auto s = p.first.addr.scope();
                     return s != Scope::Loopback && !(s == Scope::Inside && p.first.addr.port == 53);
                 });
+                for (auto& [e, n] : run->events) {
+                    auto s = e.addr.scope();
+                    search |= e.act == Act::Send && (s == Scope::Multicast || s == Scope::Broadcast);
+                    serves |= Judge::server(e);
+                }
                 beyond |= !run->lookups.empty() || std::ranges::any_of(run->events, [](auto& p) { return p.first.addr.scope() != Scope::Loopback; });
             }
-            j.v.unchecked.push_back(std::string(!any      ? "The command used neither TCP nor UDP"
+            if (search && !serves)
+                j.v.unchecked.push_back("The command only searched the local network with multicast or broadcast. Nobody answers there, so what it does with an answer was not seen.");
+            else j.v.unchecked.push_back(std::string(!any      ? "The command used neither TCP nor UDP"
                                                 : !beyond ? "The command only talked to this machine itself, which works without IPv4 as well"
                                                 : !more   ? "The command only asked the name server"
                                                           : "The command opened no connection beyond this machine and no server port") +

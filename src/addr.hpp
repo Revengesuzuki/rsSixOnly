@@ -27,7 +27,7 @@ struct Addr {
     // Whether a server on this address can be reached from outside.
     bool reachable() const {
         auto s = scope();
-        return s == Scope::Any || s == Scope::Inside || s == Scope::Multicast || s == Scope::LinkLocal;
+        return s == Scope::Any || s == Scope::Inside || s == Scope::Multicast || s == Scope::Broadcast || s == Scope::LinkLocal;
     }
     Addr host() const;            // same address, port 0
     std::string ipText() const;

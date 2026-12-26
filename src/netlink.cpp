@@ -112,6 +112,13 @@ void address(const std::string& name, const Addr& a, int prefix) {
     r.body(m);
     r.attr(IFA_LOCAL, a.ip.data(), width(a));
     r.attr(IFA_ADDRESS, a.ip.data(), width(a));
+    if (!a.v6 && prefix < 31) {
+        // Without it, a program that asks for the broadcast address gets the
+        // address itself.
+        uint8_t all[4];
+        for (int i = 0; i < 4; ++i) all[i] = uint8_t(a.ip[size_t(i)] | (0xffffffffu >> prefix) >> (24 - 8 * i));
+        r.attr(IFA_BROADCAST, all, 4);
+    }
     r.send("adding " + a.ipText());
 }
 
