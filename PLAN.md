@@ -30,6 +30,8 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 - **TCP to 255.255.255.255 is a finding.** `inet_addr` returns that address when it is given an IPv6 one.
 - **UDP is not passed on.** In the measurements below no dependency was missed because of it.
 - **The action compiles from `main` and downloads from a version tag.** The download is checked against `release.sha256`, and a failed check falls back to compiling.
+- **A link-local address is not enough next to 0.0.0.0.** Other networks reach such a server over IPv4 and not over IPv6, so it is a finding. A server that chose one IPv4 address of the machine, as servers for the local network do, gets a note instead.
+- **A command that only asks the name server gets "could not check".** The reason is below, under "Tried for 0.4.2".
 - **No answer is an answer.** If nothing left the machine, or part of the run could not be watched, the exit code is 2.
 
 ## What gets reported
@@ -56,7 +58,7 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 26 December 2026, version 0.4.1
+## State on 26 December 2026, version 0.4.2
 
 Working: both runs, the relay for TCP and DNS, all eight findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on Linux 6.8 as root and as a normal user, on x86-64 and on an emulated arm64 machine, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
@@ -142,9 +144,25 @@ Two of the three goals were missed: there was a false alarm, and 5 of 94 is a li
 - For the last one the test server cut the connection during the run without IPv4. The same command got the right answer in a second try.
 - One server was right only at second sight: the port that was compared is open over IPv6, but rsSixOnly had named another one, and that one is on IPv4 multicast only.
 
+### Tried for 0.4.2
+
+**Link-local addresses.** 0.4.1 counted them so that a server for the local network is no false alarm. That opened a gap: a server on 0.0.0.0 whose only IPv6 address is link-local passed as fine. A test showed it, and 0.4.2 reports it. 22 commands with 18 real servers got the same answer from 0.4.1 and 0.4.2. One of them is an NTP server that opens its port on every address, the link-local one included. A WS-Discovery server, which serves the local network only, now gets the note.
+
+**A link-local address that comes late.** In 1 of 40 runs in the emulated machine the command started before the kernel had added the link-local address. In two other cases, where the wait was measured, it took a second, and the route for multicast was missing until then too. rsSixOnly now waits for the address, and the two ends of the private link have different numbers, which spares the kernel's one-second delay. After that the address was there in 40 of 40 runs.
+
+**Commands that only ask the name server.** `dig`, `host` and `nslookup` need nothing else, so a clear answer looks possible. But the following commands get the same report as `dig NAME`, byte for byte in the JSON file, and end with exit code 0 in both runs:
+
+| Command | Truth |
+|---|---|
+| `curl -4 URL \|\| true`, for a name that has only an AAAA record | depends on IPv4 |
+| a small client written for this, which looks up the A record only and connects when it has something to send, while it has nothing | depends on IPv4 |
+| `curl URL \|\| true`, for a name that does not exist | not known |
+
+"No IPv4 dependency" would be wrong for the first two, so the answer stays.
+
 ### Claims in the README, checked for 0.4.1
 
-The end-to-end tests pass on Linux 5.6, the oldest version that the README names. The program builds with CMake 3.20.2 and Clang 18, and the unit tests pass. `io_uring` is reported as unavailable, a 32-bit program is noticed, the command runs as the caller under sudo, and the advice to use sudo appears when user namespaces are not allowed. These were checked by hand. One error message named Linux 5.5 instead of 5.6.
+The end-to-end tests pass on Linux 5.6, the oldest version that the README names, and did so again with 0.4.2. The program builds with CMake 3.20.2 and Clang 18, and the unit tests pass. `io_uring` is reported as unavailable, a 32-bit program is noticed, the command runs as the caller under sudo, and the advice to use sudo appears when user namespaces are not allowed. These were checked by hand. One error message named Linux 5.5 instead of 5.6.
 
 Not tried: a machine with IPv6 internet access, real arm64 hardware, and the download of a release in the action.
 
@@ -202,7 +220,7 @@ A user-mode Linux kernel (`make ARCH=um`) also works and runs large programs sev
 4. Write their SHA-256 sums to `release.sha256` and commit it.
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 
-v0.1.0 to v0.4.1 were made this way on 25 and 26 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
+v0.1.0 to v0.4.2 were made this way on 25 and 26 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
 
 ## Schedule
 
