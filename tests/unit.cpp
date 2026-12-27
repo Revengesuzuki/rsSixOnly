@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cstdio>
+#include <fstream>
 #include <sstream>
 
 #include "dns.hpp"
 #include "judge.hpp"
+#include "observer.hpp"
+#include "ports.hpp"
 #include "report.hpp"
 
 using namespace six;
@@ -332,6 +341,9 @@ int main() {
         r.askedOwn.insert(p);
         v = judge(&with4, r, ctx, &spare);
         CHECK(v.findings.size() == 1 && v.findings[0].kind == Kind::Loopback && v.findings[0].target == "127.0.0.1:5432" && !v.unexplained);
+        // the C library sorts addresses with UDP connects, and that is no use
+        for (auto* x : {&with4, &spare}) x->events[{Act::Connect, U, db, p}] = 1;
+        CHECK(judge(&with4, r, ctx, &spare).findings.size() == 1);
         spare.exitCode = 1;
         CHECK(judge(&with4, r, ctx, &spare).findings.empty());
         // the same with a port that changes
@@ -374,6 +386,295 @@ int main() {
         v = judge(&fine, bare, ctx, &fine, nullptr, &bare);
         CHECK(v.findings.size() == 1 && v.findings[0].kind == Kind::OwnAddress && v.findings[0].who == p);
         CHECK(judge(&fine, bare, ctx, &fine, nullptr, &fine).code() == 2);  // it fails now and then
+    }
+
+    {
+        // what counts as which kind of address
+        const std::pair<const char*, Scope> kinds[] = {
+            {"100.66.6.255", Scope::Broadcast}, {"100.66.6.254", Scope::External}, {"100.66.7.255", Scope::External}, {"100.67.6.255", Scope::External}, {"8.66.6.255", Scope::External},
+            {"255.255.255.255", Scope::Broadcast}, {"255.255.255.254", Scope::TestNet}, {"255.255.0.255", Scope::TestNet}, {"255.0.255.255", Scope::TestNet},
+            {"192.0.2.9", Scope::TestNet}, {"192.0.3.9", Scope::External}, {"192.1.2.9", Scope::External}, {"191.0.2.9", Scope::External},
+            {"198.51.100.9", Scope::TestNet}, {"198.51.99.9", Scope::External}, {"198.50.100.9", Scope::External}, {"197.51.100.9", Scope::External},
+            {"203.0.112.9", Scope::External}, {"203.1.113.9", Scope::External}, {"202.0.113.9", Scope::External}, {"223.255.255.255", Scope::External},
+            {"224.0.0.1", Scope::Multicast}, {"239.255.255.255", Scope::Multicast}, {kApp4, Scope::Inside}, {kGate6, Scope::Inside}, {"ff02::1", Scope::Multicast}, {"::1", Scope::Loopback}, {"::", Scope::Any}};
+        for (auto& [ip, scope] : kinds)
+            if (at(ip).scope() != scope) std::printf("%s:%d: %s\n", __FILE__, __LINE__, ip), ++bad;
+        // an IPv4 address in every form that a program can hand to the kernel
+        for (auto ip : {"192.0.2.77", "8.8.4.4"}) {
+            n = at(ip, 81).to(ss);
+            CHECK(n == sizeof(sockaddr_in) && Addr::from(ss, n) == at(ip, 81) && Addr::from(ss, 8) == at(ip, 81) && !Addr::from(ss, 7));
+            n = at((std::string("::ffff:") + ip).c_str(), 81).to(ss);
+            CHECK(Addr::from(ss, n) == at(ip, 81) && Addr::from(ss, 24) == at(ip, 81) && !Addr::from(ss, 23));
+        }
+
+        // DNS answers with several records, and damaged ones
+        auto answer = dns::question(9, "a.test", dns::kA);
+        answer[2] = 0x81, answer[7] = 3;
+        auto record = [&](uint8_t type, std::vector<uint8_t> data) {
+            for (int b : {0xc0, 12, 0, int(type), 0, 1, 0, 0, 0, 60, 0, int(data.size())}) answer.push_back(uint8_t(b));
+            answer.insert(answer.end(), data.begin(), data.end());
+        };
+        record(5, {1, 'b', 0});
+        record(dns::kA, {8, 8, 8, 8});
+        record(dns::kA, {8, 8, 4, 4});
+        auto a = dns::parse(answer);
+        CHECK(a && a->addresses.size() == 2 && a->addresses[1].ipText() == "8.8.4.4");
+        answer.pop_back();
+        CHECK(dns::parse(answer)->addresses.size() == 1);
+        answer[answer.size() - 4] = 3;  // an A record has four bytes
+        CHECK(dns::parse(answer)->addresses.size() == 1);
+        auto two = dns::question(9, "a.test", dns::kA);
+        two[5] = 2;
+        CHECK(!dns::parse(two));
+        CHECK(!dns::question(1, std::string(63, 'a') + ".test", dns::kA).empty() && dns::question(1, "a..b", dns::kA).empty());
+        CHECK(dns::parse(dns::question(1, std::string(63, 'a'), dns::kA))->name.size() == 63);
+        CHECK(dns::parse(dns::question(1, "a b\x7f_-", dns::kA))->name == "a?b?_-");
+        std::string longest;
+        for (int i = 0; i < 5; ++i) longest += (i ? "." : "") + std::string(60, 'a');
+        CHECK(!dns::parse(dns::question(1, longest, dns::kA)));
+        auto text = dns::local(dns::question(9, "localhost", 16));  // no TXT record, but the name exists
+        CHECK(dns::parse(text) && dns::parse(text)->rcode == 0 && dns::parse(text)->addresses.empty());
+        auto own4 = dns::parse(dns::local(dns::question(9, "localhost", dns::kA)));
+        CHECK(own4 && own4->addresses.size() == 1 && own4->addresses[0].ipText() == "127.0.0.1");
+        CHECK(dns::local(dns::local(dns::question(9, "localhost", dns::kA))).empty());
+    }
+    {
+        // the kernel's lists of sockets
+        auto table = [](const std::string& rows) {
+            FILE* f = std::tmpfile();
+            std::fputs(("  sl  local_address rem_address   st\n" + rows).c_str(), f);
+            std::fflush(f);
+            Fd fd(dup(fileno(f)));
+            std::fclose(f);
+            return fd;
+        };
+        SocketTables t;
+        Run seen;
+        lookAtPorts(t, seen);
+        CHECK(seen.open.empty());
+        const std::string zero6(32, '0');
+        t[0] = table("   0: 0706:1F94 00000000:0000 0A 0\n   0: 00000000:1F90 00000000:0000 0A 0\n   1: 0100007F:1F91 00000000:0000 0A 0\n   2: 0100007F:1F90 00000000:0000 0A 0\n"
+                     "   3: 0100007F:1F92 0100007F:9999 0A 0\n   4: 00000000:1F93 00000000:0000 01 0\n   5: 00000000:1F95 00000000:0000 0A 0\n");
+        t[1] = table("   0: " + zero6 + ":1F90 " + zero6 + ":0000 0A 0\n   1: 00000000000000000000000001000000:1F95 " + zero6 + ":0000 0A 0\n");
+        t[2] = table("   0: 02064264:0035 00000000:0000 07 0\n   1: 00000000:0036 00000000:0000 0A 0\n   2: 00000000:0000 00000000:0000 07 0\n");
+        t[3] = table("");
+        lookAtPorts(t, seen);
+        lookAtPorts(t, seen);
+        CHECK(seen.open.size() == 4);
+        const std::pair<Proto, uint16_t> all{T, 8080}, inside{T, 8081}, only4{T, 8085}, udp{U, 53};
+        CHECK(seen.open[only4].v4 == 2 && seen.open[only4].both == 0);  // ::1 cannot be reached from outside
+        CHECK(seen.open[all].v4 == 2 && seen.open[all].both == 2 && seen.open[all].loopback == 0);
+        CHECK(seen.open[inside].loopback == 2 && seen.open[inside].v4 == 0);
+        CHECK(seen.open[udp].v4 == 2 && seen.open[udp].both == 0);
+    }
+    {
+        // --ignore: a name, an address, a port, or both
+        for (auto what : {"x.test", ":443", "x.test:443"}) {
+            Context c;
+            c.ignore.insert(what);
+            CHECK(judge(nullptr, run({{Act::Connect, T, v4, p}}), c).findings.empty());
+            CHECK(judge(nullptr, run({{Act::Connect, T, at("8.8.8.8", 80), p}}), c).findings.size() == 1);
+        }
+        // the same connection twice is one finding, another program is another one
+        auto twice = run({{Act::Connect, T, at("8.8.8.8", 80), p}, {Act::Send, T, at("8.8.8.8", 80), p}, {Act::Connect, T, at("8.8.8.8", 80), "other"}});
+        v = judge(nullptr, twice, Context{});
+        CHECK(v.findings.size() == 2 && v.findings[0].count + v.findings[1].count == 3);
+        v = judge(nullptr, run({{Act::Connect, T, at("192.0.2.1", 80), p}}), Context{});
+        CHECK(v.code() == 2 && v.notes.size() == 1 && v.notes[0].find("no real network") != std::string::npos);
+        // sent over UDP to both kinds of address, or only looked at one
+        CHECK(judge(nullptr, run({{Act::Send, U, v4, p}, {Act::Send, U, v6, p}}), Context{}).code() == 0);
+        CHECK(judge(nullptr, run({{Act::Send, U, v4, p}, {Act::Connect, U, v6, p}}), Context{}).code() == 1);
+        CHECK(judge(nullptr, run({{Act::Send, U, at("8.8.8.8", 53), p}, {Act::Send, U, at("2001:4860::8", 53), p}}), Context{}).code() == 0);
+        CHECK(judge(nullptr, run({{Act::Send, U, at("8.8.8.8", 53), p}, {Act::Connect, U, at("2001:4860::8", 53), p}}), Context{}).code() == 1);
+        // looked up, and the answer was not used
+        Context c;
+        c.known["x.test"] = {true, false};
+        auto empty = run({{Act::Connect, T, at("2001:4860::8", 80), p}}, false, false);
+        v = judge(nullptr, empty, c);
+        CHECK(v.code() == 0 && v.notes.size() == 1 && v.notes[0].find("only an IPv4 address") != std::string::npos);
+        c.known["x.test"] = {true, true};
+        CHECK(judge(nullptr, empty, c).notes.empty());
+        c.known["x.test"] = {false, false};
+        CHECK(judge(nullptr, empty, c).notes.empty());
+        c.known.clear();
+        CHECK(judge(nullptr, empty, c).notes.empty());
+        // why there is no answer
+        auto why = [&](const Run& r) {
+            auto w = judge(nullptr, r, Context{});
+            return w.code() == 2 && w.unchecked.size() == 1 ? w.unchecked[0] : "";
+        };
+        Run none;
+        none.exitCode = 0;
+        CHECK(why(none).find("neither TCP nor UDP") != std::string::npos);
+        auto asks = none;
+        asks.lookups["x.test"].askedA = true;
+        CHECK(why(asks).find("only asked the name server") != std::string::npos);
+        asks.events[{Act::Send, U, at(kGate6, 53), p}] = 1;
+        CHECK(why(asks).find("only asked the name server") != std::string::npos);
+        asks.events[{Act::Send, U, at(kGate6, 54), p}] = 1;
+        CHECK(why(asks).find("no connection beyond this machine") != std::string::npos);
+        auto local = none;
+        local.events[{Act::Connect, T, at("127.0.0.1", 80), p}] = 1;
+        CHECK(why(local).find("only talked to this machine itself") != std::string::npos);
+        local.events[{Act::Send, U, at("ff02::fb", 5353), p}] = 1;
+        CHECK(why(local).find("multicast or broadcast") != std::string::npos);
+        local.events[{Act::Listen, T, at("0.0.0.0", 80), p}] = 1;
+        local.tcpBound.clear();
+        CHECK(why(local).find("no server port") != std::string::npos);
+        none.started = false;
+        CHECK(why(none).find("could not be started") != std::string::npos);
+    }
+    {
+        // --no-loopback4: UDP, programs with a port on both, and what is ignored
+        Context c;
+        c.loopback4 = false;
+        const Addr four = at("127.0.0.1", 5353), six = at("::1", 5353);
+        CHECK(judge(nullptr, run({{Act::Send, U, four, p}}), c).findings.size() == 1);
+        CHECK(judge(nullptr, run({{Act::Send, U, four, p}, {Act::Send, U, six, p}}), c).code() == 0);
+        CHECK(judge(nullptr, run({{Act::Send, U, four, p}, {Act::Send, U, six, "other"}}), c).findings.size() == 1);
+        CHECK(judge(nullptr, run({{Act::Send, U, four, p}, {Act::Send, U, at("::1", 5354), p}}), c).findings.size() == 1);
+        CHECK(judge(nullptr, run({{Act::Send, U, four, p}, {Act::Connect, T, six, p}}), c).findings.size() == 1);
+        CHECK(judge(nullptr, run({{Act::Connect, U, four, p}}), c).findings.empty());
+        CHECK(judge(nullptr, run({{Act::UdpBind, U, four, p}}), c).findings.size() == 1);
+        CHECK(judge(nullptr, run({{Act::UdpBind, U, four, p}, {Act::UdpBind, U, six, p}}), c).code() == 0);
+        CHECK(judge(nullptr, run({{Act::UdpBind, U, four, p}, {Act::Listen, T, six, p}}), c).findings.size() == 1);
+        // nobody answered in the normal run
+        auto asks = run({{Act::Connect, T, four, p}});
+        CHECK(judge(&asks, asks, c).findings.empty());
+        auto answers = asks;
+        answers.open[{T, 5353}] = {0, 0, 1};
+        CHECK(judge(&answers, asks, c).findings.size() == 1);
+        // a port on 127.0.0.1 that the program did not try again
+        auto serves = run({{Act::Listen, T, at("127.0.0.1", 80), p}, {Act::Listen, T, at("::1", 81), p}}), less = run({{Act::Listen, T, at("::1", 81), p}});
+        CHECK(judge(&serves, less, c).findings.size() == 1);
+        serves.events[{Act::Listen, T, at("::1", 80), p}] = 1;
+        CHECK(judge(&serves, less, c).findings.empty());
+        // The command fails, and what it used is to be ignored.
+        auto fails = run({});
+        fails.exitCode = 1;
+        auto kept = run({{Act::Connect, T, four, p}});
+        CHECK(judge(&kept, fails, c, nullptr, &kept).findings.size() == 1);
+        CHECK(judge(&kept, fails, c, nullptr, &kept).findings[0].target == "127.0.0.1:5353");
+        auto silent = run({});
+        v = judge(&silent, fails, c, nullptr, &silent);
+        CHECK(v.findings.size() == 1 && v.findings[0].target == "127.0.0.1" && v.findings[0].who == "the command");
+        c.ignore.insert(":5353");
+        CHECK(judge(&kept, fails, c, nullptr, &kept).code() == 2);
+        c.ignore = {"127.0.0.1"};
+        CHECK(judge(&silent, fails, c, nullptr, &silent).code() == 2);
+    }
+
+    {
+        // things that do not count, before and after one that does
+        const Addr far4 = at("8.8.8.8", 80);
+        Context c;
+        c.ignore = {"8.8.4.4", ":53"};
+        auto mixed = run({{Act::Connect, Proto::Other, at("1.1.1.1", 0), p}, {Act::Connect, T, at("1.0.0.1", 53), p}, {Act::Connect, T, at("8.8.4.4", 80), p}, {Act::Connect, T, far4, p},
+                          {Act::Connect, U, at("8.8.8.8", 81), p}, {Act::Listen, T, at("127.0.0.1", 1), p}, {Act::Listen, T, at("0.0.0.0", 82), p}, {Act::Send, Proto::Other, at("9.9.9.9", 0), p}});
+        v = judge(&mixed, mixed, c);
+        CHECK(v.findings.size() == 2 && v.findings[0].target == "8.8.8.8:80" && v.findings[1].target == "port 82");
+        v = judge(&mixed, run({}), c);
+        CHECK(v.findings.size() == 2 && v.findings[0].evidence.find("Seen in the normal run") != std::string::npos);
+        // one address is reached again, the other is not
+        auto pair = run({{Act::Connect, T, far4, p}, {Act::Connect, T, at("9.9.9.9", 80), p}});
+        auto one = run({{Act::Connect, T, far4, p}});
+        v = judge(&pair, one, Context{});
+        CHECK(v.findings.size() == 2 && v.findings[0].evidence.find("Seen in") == std::string::npos && v.findings[1].evidence.find("Seen in") != std::string::npos);
+        // name servers
+        const Event ask4{Act::Send, U, at(kGate4, 53), p}, ask6{Act::Send, U, at(kGate6, 53), p};
+        CHECK(judge(nullptr, run({ask4}), Context{}).findings.size() == 1 && judge(nullptr, run({ask4, ask6}), Context{}).findings.empty());
+        CHECK(judge(nullptr, run({ask4}), c).findings.empty());
+        // A packet went to another address of the same name.
+        auto named = run({{Act::Connect, U, v4, p}});
+        named.lookups["x.test"].a.insert(at("198.51.100.8", 0));
+        named.udpArrived = {at("198.51.100.8", 443)};
+        CHECK(judge(&named, named, Context{}).findings.size() == 1);
+        named.udpArrived = {at("198.51.100.8", 444)};
+        CHECK(judge(&named, named, Context{}).findings.empty());
+        named.udpArrived = {at("8.8.8.8", 443)};
+        CHECK(judge(&named, named, Context{}).findings.empty());
+        // searches
+        for (auto& [ip, word] : {std::pair{"255.255.255.255", "broadcast"}, std::pair{"239.1.1.1", "multicast"}}) {
+            auto search = run({{Act::Send, U, at(ip, 80), p}});
+            v = judge(&search, search, Context{});
+            CHECK(v.notes.size() == 1 && v.notes[0].find(word) != std::string::npos);
+            Context quiet;
+            quiet.ignore = {":80"};
+            CHECK(judge(&search, search, quiet).notes.empty());
+        }
+    }
+    {
+        // Two names have the same address, and nobody can tell which one was meant.
+        auto shared = run({{Act::Connect, T, v4, p}});
+        shared.lookups["a.test"] = shared.lookups["x.test"];
+        v = judge(nullptr, shared, Context{});
+        CHECK(v.findings.size() == 1 && v.findings[0].target == "a.test:443" && v.findings[0].evidence.ends_with(" The address also belongs to x.test."));
+    }
+    {
+        // --no-loopback4: which of the programs is named after a failure
+        Context c;
+        c.loopback4 = false;
+        const Addr a = at("127.0.0.1", 7000), b = at("127.0.0.1", 7001);
+        auto kept = run({{Act::Connect, T, a, p}, {Act::Connect, T, b, p}, {Act::Connect, U, at("127.0.0.1", 7002), p}, {Act::Bind, T, b, p}, {Act::Connect, T, at("8.8.8.8", 1), "z"}});
+        auto fails = run({{Act::Connect, T, at("::1", 7000), p}});
+        fails.exitCode = 1;
+        auto ok = run({{Act::Connect, T, a, p}});
+        ok.open[{T, 7001}] = {0, 0, 1};
+        v = judge(&ok, fails, c, nullptr, &kept);
+        CHECK(v.findings.size() == 1 && v.findings[0].target == "127.0.0.1" && v.findings[0].proto == T);
+        // The IPv6 attempt was made by another program, over another protocol or to another port.
+        for (Event e : {Event{Act::Connect, T, at("::1", 7000), "other"}, Event{Act::Connect, U, at("::1", 7000), p}, Event{Act::Connect, T, at("::1", 7009), p}, Event{Act::Listen, T, at("::1", 7000), p}}) {
+            auto f = run({e});
+            f.exitCode = 1;
+            v = judge(&ok, f, c, nullptr, &ok);
+            CHECK(v.findings.size() == 1 && v.findings[0].target == "127.0.0.1:7000" && v.findings[0].who == p);
+        }
+        // with the port tried over IPv6 too, it is still the only explanation
+        v = judge(&ok, fails, c, nullptr, &ok);
+        CHECK(v.findings.size() == 1 && v.findings[0].target == "127.0.0.1:7000");
+        // ::1 alone is an answer here, a UDP connect to it is not
+        CHECK(judge(nullptr, run({{Act::Connect, T, at("::1", 80), p}}), c).code() == 0 && judge(nullptr, run({{Act::Send, U, at("::1", 80), p}}), c).code() == 0);
+        CHECK(judge(nullptr, run({{Act::Listen, T, at("::1", 80), p}}), c).code() == 0 && judge(nullptr, run({{Act::Connect, U, at("::1", 80), p}}), c).code() == 2);
+        CHECK(judge(nullptr, run({{Act::Connect, T, at("fe80::1", 80), p}}), c).code() == 2);
+        // several ports, of which one is to be ignored and one has no number
+        c.ignore = {":7000"};
+        v = judge(nullptr, run({{Act::Connect, T, at("127.0.0.1", 0), p}, {Act::Connect, T, a, p}, {Act::Connect, T, b, p}}), c);
+        CHECK(v.findings.size() == 1 && v.findings[0].target == "127.0.0.1:7001");
+        auto two = run({{Act::Listen, T, a, p}, {Act::Listen, T, b, p}, {Act::Listen, T, at("::1", 7005), p}});
+        v = judge(&two, run({{Act::Listen, T, at("::1", 7005), p}}), c);
+        CHECK(v.findings.size() == 1 && v.findings[0].target == "port 7001");
+    }
+
+    {
+        // Programs are named with their script, and nothing else that was typed.
+        char dir[] = "/tmp/unit.XXXXXX";
+        const std::string script = std::string(mkdtemp(dir)) + "/client.sh";
+        std::ofstream(script) << "read x\n";
+        auto named = [](std::vector<const char*> argv) {
+            argv.push_back(nullptr);
+            int in[2], started[2];
+            (void)!pipe(in), (void)!pipe2(started, O_CLOEXEC);
+            pid_t child = fork();
+            if (child == 0) {
+                dup2(in[0], 0);
+                execvp(argv[0], const_cast<char* const*>(argv.data()));
+                _exit(1);
+            }
+            char b;
+            close(started[1]);
+            (void)!read(started[0], &b, 1);  // ends when the new program is in place
+            auto name = who(child);
+            kill(child, SIGKILL);
+            waitpid(child, nullptr, 0);
+            for (int fd : {in[0], in[1], started[0]}) close(fd);
+            return name;
+        };
+        auto name = named({"sh", script.c_str(), "--password", "hunter2"});
+        CHECK(name.ends_with("sh client.sh"));
+        name = named({"sh", "-c", "read hunter2; true"});
+        CHECK(name.ends_with("sh"));
+        CHECK(named({"cat", "-", "hunter2"}).find("hunter2") == std::string::npos);
+        unlink(script.c_str()), rmdir(dir);
     }
 
     // reports: names chosen by others stay data

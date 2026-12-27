@@ -7,8 +7,10 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -41,6 +43,58 @@ static int client(const char* host, int ask, int use, int type, const char* port
         close(fd);
     }
     return 4;
+}
+
+// Three megabytes there and back, then the end of one direction and of the other.
+static int bulk(const char* host) {
+    addrinfo h{}, *r = nullptr;
+    h.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, "7007", &h, &r)) return 3;
+    int fd = socket(r->ai_family, SOCK_STREAM, 0);
+    if (connect(fd, r->ai_addr, r->ai_addrlen)) return 4;
+    constexpr size_t all = 3 << 20;
+    auto byte = [](size_t i) { return char(i * 31 >> 8 ^ i); };
+    if (fork() == 0) {
+        std::string s(all, 0);
+        for (size_t i = 0; i < all; ++i) s[i] = byte(i);
+        for (size_t i = 0; i < all;) {
+            ssize_t n = send(fd, s.data() + i, all - i, MSG_NOSIGNAL);
+            if (n <= 0) _exit(1);
+            i += size_t(n);
+        }
+        shutdown(fd, SHUT_WR);
+        _exit(0);
+    }
+    usleep(300000);  // both sides fill up first
+    size_t got = 0;
+    char b[65536];
+    for (ssize_t n; (n = recv(fd, b, sizeof b, 0)) != 0;) {
+        if (n < 0) return 5;
+        for (ssize_t i = 0; i < n; ++i, ++got)
+            if (b[i] != byte(got)) return 6;
+    }
+    return got == all ? 0 : 7;
+}
+
+// A program with a name server of its own.
+static int ownDns(const std::string& ip, bool tcp) {
+    sockaddr_in6 s6{};
+    sockaddr_in s4{};
+    bool v6 = inet_pton(AF_INET6, ip.c_str(), &s6.sin6_addr) == 1;
+    inet_pton(AF_INET, ip.c_str(), &s4.sin_addr);
+    s6.sin6_family = AF_INET6, s4.sin_family = AF_INET;
+    s6.sin6_port = s4.sin_port = htons(53);
+    int fd = socket(v6 ? AF_INET6 : AF_INET, tcp ? SOCK_STREAM : SOCK_DGRAM, 0);
+    if (v6 ? connect(fd, reinterpret_cast<sockaddr*>(&s6), sizeof s6) : connect(fd, reinterpret_cast<sockaddr*>(&s4), sizeof s4)) return 4;
+    timeval t{5, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t);
+    const char q[] = "\0\x1b\1\2\1\0\0\1\0\0\0\0\0\0\4dual\4test\0\0\1\0\1";
+    const char* from = tcp ? q : q + 2;
+    size_t n = sizeof q - 1 - (tcp ? 0 : 2);
+    char b[512];
+    for (int i = 0; i < (tcp ? 2 : 1); ++i)  // the server of the tests answers two questions at once
+        if (send(fd, from, n, 0) != ssize_t(n)) return 5;
+    return recv(fd, b, sizeof b, 0) > 30 ? 0 : 6;
 }
 
 static int server(int family, int port, bool loopback = false) {
@@ -160,6 +214,8 @@ int main(int argc, char** argv) {
         return client(a.c_str(), AF_UNSPEC, 0, SOCK_STREAM);
     }
     if (m == "many") return many(a.c_str(), 200);
+    if (m == "bulk") return bulk(a.c_str());
+    if (m == "own-dns") return ownDns(a, argc > 3);
     if (m == "ask4") return client(a.c_str(), AF_INET, 0, SOCK_STREAM);
     if (m == "use4") return client(a.c_str(), AF_UNSPEC, AF_INET, SOCK_STREAM);
     if (m == "udp-any") return client(a.c_str(), AF_UNSPEC, 0, SOCK_DGRAM);
@@ -289,6 +345,44 @@ int main(int argc, char** argv) {
         for (auto* i = all; i; i = i->ifa_next)
             if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && !(i->ifa_flags & IFF_LOOPBACK)) return 0;
         return 3;
+    }
+    if (m == "own-address-ioctl") {  // the same in the old way, which rsSixOnly does not watch
+        ifreq all[16] = {};
+        ifconf c{};
+        c.ifc_len = sizeof all;
+        c.ifc_req = all;
+        if (ioctl(socket(AF_INET, SOCK_DGRAM, 0), SIOCGIFCONF, &c)) return 4;
+        for (int i = 0; i < c.ifc_len / int(sizeof *all); ++i)
+            if (std::strcmp(all[i].ifr_name, "lo")) return 0;
+        return 3;
+    }
+    if (m == "caller") {  // under sudo the command belongs to the person who typed it
+        const char *uid = getenv("SUDO_UID"), *gid = getenv("SUDO_GID"), *name = getenv("SUDO_USER");
+        gid_t groups[256];
+        int n = getgroups(256, groups);
+        bool root = n < 0;
+        for (int i = 0; i < n; ++i) root |= groups[i] == 0;
+        uid_t r, e, s;
+        getresuid(&r, &e, &s);
+        const std::string home = getenv("HOME") ? getenv("HOME") : "", user = getenv("USER") ? getenv("USER") : "", login = getenv("LOGNAME") ? getenv("LOGNAME") : "";
+        struct stat st{};
+        return uid && gid && name && !root && r == uid_t(std::atoi(uid)) && e == r && s == r && getgid() == gid_t(std::atoi(gid)) &&
+               user == name && login == name && stat(home.c_str(), &st) == 0 && st.st_uid == r ? 0 : 5;
+    }
+#if defined(__x86_64__)
+    if (m == "call32") {  // opens a socket the way a 32-bit program does
+        long fd = 359;
+        asm volatile("int $0x80" : "+a"(fd) : "b"(AF_INET6), "c"(SOCK_STREAM), "d"(0) : "memory", "r8", "r9", "r10", "r11");
+        return fd < 0;
+    }
+#endif
+    if (m == "bind") {  // asks for one address, whether the machine has it or not
+        sockaddr_in s{};
+        s.sin_family = AF_INET;
+        s.sin_port = htons(7008);
+        inet_pton(AF_INET, a.c_str(), &s.sin_addr);
+        (void)!bind(socket(AF_INET, SOCK_STREAM, 0), reinterpret_cast<sockaddr*>(&s), sizeof s);
+        return 0;
     }
     if (m == "names") {  // localhost and the machine's own name must lead somewhere usable
         char own[256] = {};
