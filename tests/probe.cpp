@@ -223,6 +223,7 @@ int main(int argc, char** argv) {
     if (m == "any") return client(a.c_str(), AF_UNSPEC, 0, SOCK_STREAM);
     if (m == "local") {  // a service on this machine, at port a
         int e = client("localhost", AF_UNSPEC, 0, SOCK_STREAM, a.c_str());
+        if (argc > 3) return std::atoi(argv[3]);  // fails for another reason
         if (e == 0) std::puts("service answered");
         return e;
     }
@@ -266,12 +267,41 @@ int main(int argc, char** argv) {
         if (connect(fd, r->ai_addr, r->ai_addrlen) || send(fd, "reset", 5, 0) != 5) return 4;
         return recv(fd, &b, 1, 0) < 0 && errno == ECONNRESET ? 0 : 5;
     }
+    if (m == "closed") {  // the server is gone, and the program goes on sending
+        addrinfo h{}, *r = nullptr;
+        h.ai_family = AF_INET6;
+        h.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(a.c_str(), "7007", &h, &r)) return 3;
+        int fd = socket(AF_INET6, SOCK_STREAM, 0);
+        if (connect(fd, r->ai_addr, r->ai_addrlen) || send(fd, "close", 5, 0) != 5) return 4;
+        const std::string much(1 << 20, 'x');
+        for (int i = 0; i < 100; ++i)
+            if (send(fd, much.data(), much.size(), MSG_NOSIGNAL) < 0) return errno == EPIPE || errno == ECONNRESET ? 0 : 5;
+        return 6;
+    }
+    if (m == "scan") {  // more addresses than anybody needs
+        for (int i = 0; i < 1100; ++i) {
+            sockaddr_in6 s{};
+            s.sin6_family = AF_INET6;
+            s.sin6_port = htons(7007);
+            inet_pton(AF_INET6, ("2001:db8:6::" + std::to_string(i + 1)).c_str(), &s.sin6_addr);
+            int fd = socket(AF_INET6, SOCK_DGRAM, 0);
+            (void)!sendto(fd, "x", 1, 0, reinterpret_cast<sockaddr*>(&s), sizeof s);
+            close(fd);
+        }
+        return 0;
+    }
     if (m == "idle") {  // a connection that has nothing to say
         addrinfo h{}, *r = nullptr;
         h.ai_socktype = SOCK_STREAM;
         if (getaddrinfo(a.c_str(), "7007", &h, &r)) return 3;
-        int fd = socket(r->ai_family, SOCK_STREAM, 0);
-        return connect(fd, r->ai_addr, r->ai_addrlen) == 0 && talk(fd) ? sleep(3), 0 : 4;
+        // The first one ends before that.
+        for (bool last : {false, true}) {
+            int fd = socket(r->ai_family, SOCK_STREAM, 0);
+            if (connect(fd, r->ai_addr, r->ai_addrlen) || !talk(fd)) return 4;
+            last ? sleep(3) : unsigned(close(fd));
+        }
+        return 0;
     }
     if (m == "udp-any") return client(a.c_str(), AF_UNSPEC, 0, SOCK_DGRAM);
     if (m == "udp4") return client(a.c_str(), AF_INET, 0, SOCK_DGRAM);
@@ -371,6 +401,15 @@ int main(int argc, char** argv) {
         return pause(), 0;
     }
     if (m == "wait") return usleep(300000), std::puts("ready"), std::fflush(stdout), pause(), 0;
+    if (m == "polite") {  // needs a moment to clean up after SIGTERM, and SIGINT means nothing to it
+        signal(SIGINT, SIG_IGN);
+        signal(SIGTERM, [](int) {
+            sleep(1);
+            (void)!write(1, "cleaned up\n", 11);
+            _exit(0);
+        });
+        return server(AF_INET6, 7008) < 0 ? 1 : (pause(), 0);
+    }
     if (m == "stubborn") {  // SIGTERM is not enough
         signal(SIGTERM, SIG_IGN);
         return server(AF_INET6, 7008) < 0 ? 1 : (pause(), 0);
@@ -384,6 +423,10 @@ int main(int argc, char** argv) {
         }
         char params[256] = {};
         return syscall(SYS_io_uring_setup, 1, params) < 0 && errno == ENOSYS ? 0 : 6;
+    }
+    if (m == "ignores-int") {  // as it was told by nohup or a script
+        struct sigaction was;
+        return sigaction(SIGINT, nullptr, &was) || was.sa_handler != SIG_IGN;
     }
     if (m == "ids") return getuid() == uid_t(std::atoi(argv[2])) && getgid() == gid_t(std::atoi(argv[3])) ? 0 : 5;
     if (m == "serve-all") {  // wants every address it was told to use, and gives up quietly

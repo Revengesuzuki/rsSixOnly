@@ -120,6 +120,7 @@ static void echoServer(int fd) {
                     setsockopt(c, SOL_SOCKET, SO_LINGER, &l, sizeof l);
                     break;
                 }
+                if (std::string_view(b, size_t(n)).starts_with("close")) break;
                 if (send(c, b, size_t(n), MSG_NOSIGNAL) != n) break;
             }
             close(c);
@@ -218,7 +219,7 @@ int main(int argc, char** argv) {
         six::nl::up("lo");
         std::ofstream("/proc/sys/net/ipv4/ping_group_range") << "0 2147483647";
         std::ofstream("/proc/sys/net/ipv4/ip_unprivileged_port_start") << "80";
-        for (auto ip : {"198.51.100.17", "2001:db8:5::17", "2001:db8:5::18", "2001:db8:5::19"}) six::nl::address("lo", *Addr::parse(ip), ip[0] == '2' ? 128 : 32);
+        for (auto ip : {"198.51.100.17", "198.51.100.18", "198.51.100.19", "2001:db8:5::17", "2001:db8:5::18", "2001:db8:5::19"}) six::nl::address("lo", *Addr::parse(ip), ip[0] == '2' ? 128 : 32);
         for (auto ip : {"198.51.100.17", "2001:db8:5::17"}) std::thread(echoServer, bound(SOCK_STREAM, port, ip)).detach();
     }
     std::string hosts, resolv;
@@ -231,11 +232,23 @@ int main(int argc, char** argv) {
         chmod(dir, 0755);
         mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr);
         if (mount(hosts.c_str(), "/etc/hosts", nullptr, MS_BIND, nullptr)) std::perror("mounting /etc/hosts");
-        std::ofstream(resolv = hosts + ".resolv") << "# nameserver 192.0.2.1\nsearch lab.test\nnameserver 198.51.100.17\n";
+        std::ofstream(resolv = hosts + ".resolv") << "# nameserver 192.0.2.1\nsearch lab.test\nnameserver 198.51.100.18\nnameserver 198.51.100.19\nnameserver 198.51.100.17\n";
         char target[4096];
         if (!realpath("/etc/resolv.conf", target) || mount(resolv.c_str(), target, nullptr, MS_BIND, nullptr)) std::perror("mounting /etc/resolv.conf");
         uint16_t p53 = 53;
         std::thread(dnsServer, bound(SOCK_DGRAM, p53, "198.51.100.17")).detach();
+        bound(SOCK_DGRAM, p53, "198.51.100.18");  // never answers
+        std::thread([fd = bound(SOCK_DGRAM, p53, "198.51.100.19")] {
+            for (;;) {
+                uint8_t b[1500];
+                sockaddr_storage p;
+                socklen_t pl = sizeof p;
+                ssize_t n = recvfrom(fd, b, sizeof b, 0, reinterpret_cast<sockaddr*>(&p), &pl);
+                if (n < 12) continue;
+                b[2] |= 0x80, b[3] = 5;  // refuses
+                sendto(fd, b, size_t(n), 0, reinterpret_cast<sockaddr*>(&p), pl);
+            }
+        }).detach();
     }
     if (real) {
         // A full queue that nobody empties: new connections get no answer at all.
@@ -279,6 +292,9 @@ int main(int argc, char** argv) {
         {{}, {"killed"}, 0, kFine, ""},
         {{"--ignore", "four.test"}, {"any", "four.test"}, 2, "except perhaps what --ignore hides", "Destination has"},
         {{}, {"reset", "dual.test"}, 0, kFine, "fails in the normal run"},
+        {{}, {"closed", "dual.test"}, 0, kFine, "fails in the normal run"},
+        {{}, {"scan"}, 2, "contacted more than 1024 addresses", "IPv4 dependenc"},
+        {{"--dns", "127.0.0.1:1"}, {"any", "dual.test"}, 2, "only asked the name server", ""},
         {{}, {"thread", "dual.test"}, 1, "never looked up: dual.test:7007", "could not be inspected"},
         {{}, {"messages", "::ffff:8.8.8.8"}, 1, "used directly: 8.8.8.8:7007 (udp)", ""},
         {{}, {"messages", "::1", "::ffff:8.8.8.8"}, 1, "used directly: 8.8.8.8:7007 (udp)", ""},
@@ -292,7 +308,7 @@ int main(int argc, char** argv) {
         {{}, {"udp-connect", "8.8.8.8"}, 2, "but sent nothing", "used directly"},
         {{}, {"udp-connect", "8.8.8.8", "send"}, 1, "used directly: 8.8.8.8:7007 (udp)", "sent nothing"},
         {{}, {"udp-connect", "2001:db8::1"}, 2, "nothing to check", ""},
-        {{}, {"udp-connect", "2001:db8::1", "send"}, 0, kFine, ""},
+        {{}, {"udp-connect", "2001:db8::1", "send"}, 0, "does not pass UDP on", ""},
         {{}, {"listen4"}, 1, "Listens on IPv4 only: port 7008", ""},
         {{}, {"listen4-udp"}, 1, "Listens on IPv4 only: port 7008 (udp)", ""},
         {{}, {"unix"}, 2, "neither TCP nor UDP", "fails in the normal run"},
@@ -309,7 +325,8 @@ int main(int argc, char** argv) {
         {{}, {"listen6"}, 0, kFine, ""},
         {{}, {"listen46"}, 0, kFine, ""},
         {{"--for", "1"}, {"serve"}, 0, kFine, "failed"},
-        {{}, {"serve"}, 0, kFine, "failed", {SIGINT}},
+        {{}, {"serve"}, 0, kFine, "still running", {SIGINT}},
+        {{"--once", "--for", "1"}, {"polite"}, 0, "cleaned up", ""},
         {{}, {"serve"}, 2, "interrupted", "run without IPv4", {SIGTERM}},
         {{}, {"serve"}, 0, kFine, "failed", {SIGINT, "ready", true}},
         {{"--for", "3"}, {"wait"}, 2, "could not check", "ready", {SIGINT, "rssixonly: ", false}},  // before the command starts
@@ -333,7 +350,8 @@ int main(int argc, char** argv) {
         {{}, {"nothing"}, 2, "sudo -E env \"PATH=$PATH\" ", "the sandbox ended early", {.confined = true}},
         {{}, {"kill-group"}, 2, "already fails in the normal run (exit 143)", ""},
         {{}, {"leave"}, 2, "nothing to check", ""},
-        {{}, {"local", echoOnly}, 2, "already fails in the normal run", "service answered"},
+        {{}, {"local", echoOnly}, 2, "--host-port " + echoOnly + " lets the command reach it", "service answered"},
+        {{"--host-port", echoOnly}, {"local", echoOnly, "3"}, 2, "already fails in the normal run (exit 3)", "lets the command reach it"},
         {{"--host-port", echoOnly}, {"local", echoOnly}, 2, "service answered", "fails in the normal run"},
         {{"--host-port", echoOnly, "--no-loopback4"}, {"local", echoOnly}, 1, "127.0.0.1 needed: 127.0.0.1:" + echoOnly, "could not check"},
         {{"--no-loopback4"}, {"loopback"}, 1, "Listens on IPv4 only: port 7008", "fails in the normal run"},
@@ -386,7 +404,7 @@ int main(int argc, char** argv) {
     // From Linux 6.9 on, a thread can be asked for its sockets after the first one has ended.
     int self = int(syscall(SYS_pidfd_open, gettid(), O_EXCL));
     close(self);
-    cases.push_back({{}, {"first-thread-gone", "dual.test"}, self < 0 ? 2 : 1, self < 0 ? "could not be inspected" : "never looked up: dual.test:7007", self < 0 ? "" : "could not be inspected"});
+    cases.push_back({{}, {"first-thread-gone", "dual.test"}, self < 0 ? 2 : 1, self < 0 ? "could not be inspected" : "never looked up: dual.test:7007 (tcp)\n    probe\n", self < 0 ? "" : "could not be inspected"});
     // Some kernels do not run 32-bit programs.
     int st32 = std::system(("'" + probe + "' call32").c_str());
     if (WIFEXITED(st32) && WEXITSTATUS(st32) == 0) cases.push_back({{}, {"call32"}, 2, "A 32-bit program used the network", "fails in the normal run"});
@@ -434,15 +452,39 @@ int main(int argc, char** argv) {
         check("the summary of a workflow", text(page).starts_with("before\n### rsSixOnly: 1 IPv4 dependency\n") && r.out.find("::warning title=IPv6 address never looked up::dual.test:7007 - probe") != std::string::npos, r.out + text(page));
         if (real) {
             r = run({tool, "--connect-to", "dual.test=" + echo, "--", probe, "any", "dual.test"});
-            check("the name server of the system", r.code == 0 && r.out.find("fails in the normal run") == std::string::npos, r.out);
+            check("three name servers: one is silent, one refuses and one answers", r.code == 0 && r.out.find("fails in the normal run") == std::string::npos, r.out);
+            r = run({tool, "--connect-to", "dual.test=" + echo, "--", probe, "ask4", "dual.test"});
+            check("the same, for the check of a name", r.code == 1 && r.out.find("The name does have an AAAA record") != std::string::npos, r.out);
+        }
+        if (real) {
+            // On many systems the machine's own name does not lead to a 127 address.
+            char own[256] = {};
+            gethostname(own, sizeof own - 1);
+            std::ofstream(hosts) << "127.0.0.1 localhost\n::1 localhost\n198.51.100.17 " << own << "\n";
+            r = run({tool, "--", probe, "own-name"});
+            check("the machine's own name, known with IPv4 only", r.code == 1 && r.out.find("IPv4 address of this machine needed") != std::string::npos && r.out.find("fails in the normal run") == std::string::npos, r.out);
         }
         unlink(report.c_str()), unlink(page.c_str()), rmdir(dir);
     }
     {
-        auto r = run({tool, "--dns", dns, "--connect-to", "dual.test=" + echo, "--", probe, "idle", "dual.test"});
+        auto r = run({tool, "--once", probe, "nothing"});
+        check("a command without --", r.code == 2 && r.out.find("neither TCP nor UDP") != std::string::npos, r.out);
+        r = run({"/bin/sh", "-c", "trap '' INT; exec \"$0\" -- \"$1\" ignores-int", tool, probe});
+        check("a command that is told to ignore Ctrl-C", r.code == 2 && r.out.find("neither TCP nor UDP") != std::string::npos && r.out.find("fails in the normal run") == std::string::npos, r.out);
+        r = run({"/bin/sh", "-c", "\"$0\" -- \"$1\" nothing 2>&1 | head -c 1", tool, probe});  // leaves files behind if it ends early
+        check("a reader that goes away", r.out == "r", r.out);
+        r = run({tool, "--once"});
+        check("no command", r.code == 2 && r.out.find("no command given") != std::string::npos, r.out);
+        r = run({tool, "--json"});
+        check("an option without its value", r.code == 2 && r.out.find("--json needs a value") != std::string::npos, r.out);
+        r = run({tool, "--dns", dns, "--connect-to", "dual.test=" + echo, "--", probe, "idle", "dual.test"});
         check("a quiet connection costs nothing", r.code == 0 && r.cpu < 3, r.out + std::to_string(r.cpu) + " seconds");
         r = run({tool, "--", probe, "serve"}, {.files = 6});
-        check("too few descriptors", r.code == 2 && r.out.find("could not check: pipe: Too many open files") != std::string::npos, r.out);
+        check("too few descriptors for the first process", r.code == 2 && r.out.find("could not check: pipe: Too many open files") != std::string::npos, r.out);
+    }
+    {
+        auto r = run({tool, "--", probe, "serve"}, {.files = 8});
+        check("too few descriptors for the second one", r.code == 2 && r.out.find("Too many open files") != std::string::npos && r.out.find("ended early") == std::string::npos, r.out);
     }
     check("nothing left in /tmp", leftBehind() == before, "");
     {
