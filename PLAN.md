@@ -25,6 +25,7 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 - **A port counts as open over IPv6 only if it stays open.** Some servers open it for a moment to see whether it is free, and then serve IPv4 alone. The kernel's list of sockets is read ten times a second.
 - **The run has two name servers, one for each protocol.** The IPv6 one comes first. A program that asks only the other one depends on IPv4.
 - **The private link uses 2001:db8 addresses.** With fd00 addresses the C library sorted IPv4 first, so the normal run used IPv4 where a real network with both would use IPv6.
+- **The resolvers of the machine are asked in turn.** The next one gets the question after a second of silence, or at once after SERVFAIL, NOTIMP or REFUSED. The one that answered last is asked first.
 - **127.0.1.1 stays the address of the machine's own name** if `/etc/hosts` says so. Debian and Ubuntu do.
 - **Ping and other raw packets count only when the command fails without them**, like multicast.
 - **TCP to 255.255.255.255 is a finding.** `inet_addr` returns that address when it is given an IPv6 one.
@@ -63,9 +64,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 27 December 2026, version 0.4.8
+## State on 27 December 2026, version 0.4.9
 
-Working: both runs, the relay for TCP and DNS, all ten findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 0.4.8" and on an emulated arm64 machine, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
+Working: both runs, the relay for TCP and DNS, all ten findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 0.4.9" and on an emulated arm64 machine, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
 ### Not tried: a machine with IPv6 internet access
 
@@ -422,6 +423,8 @@ All goals were met.
 
 The 65 commands were run again with the released file of 0.4.7. The answers were the same.
 
+On 27 December they ran once more, on a machine set up from scratch, with 0.4.7, 0.4.8 and 0.4.9. All three gave the same answers: 63 right, s16 missed, c10 without an answer. Between 0.4.7 and 0.4.8 the report changed for one command. c13 is a scanner with threads, and 0.4.8 listed one of its connections under a process number, because it can look at a program whose first thread has ended but could not read its name. 0.4.9 reads the name.
+
 #### Small changes to the code, to see whether a test notices
 
 A script made one small change at a time: a comparison turned round, a number raised by one, a statement left out. The changed program then had to pass the tests.
@@ -448,6 +451,13 @@ One of these tests failed on Linux 5.6. A call on a socket that could not be ins
 
 The test with a server that does not answer now and then found one that did. The kernel had not yet added the route when the test filled the queue of that server. The test waits for it now.
 
+For 0.4.9 the 243 unnoticed changes that do more than raise a number were read one by one. Most of them make no difference to an answer: a message about an error that nobody can cause in a test, a step that another one repeats, time that is waited longer or shorter, or code for old kernels and 32-bit programs that the tests reach on other systems only. Two led to wrong answers, and each has a test that failed before:
+
+- With several name servers in `/etc/resolv.conf` and a silent first one, the program that was run gave up before rsSixOnly asked the second. The command seemed to fail only without IPv4. The same happened if the first one refused the question.
+- A program that looks up the machine's own name over IPv4 only got "could not check" if that name does not lead to a 127 address. The extra run gave the machine an IPv4 address but did not give it to the name.
+
+New tests also cover a server that closes the connection while the program still sends, more than 1024 addresses, a command that needs a moment to clean up after SIGTERM, one that is told to ignore Ctrl-C, a reader of the output that goes away, and the options at the end of the command line.
+
 ### The README, tried again for 0.4.8
 
 Every command in it was run on Debian 13, with a small name server and web server in place of the internet. The output matches the example. The action was not part of this; the CI runs it.
@@ -455,6 +465,20 @@ Every command in it was run on Debian 13, with a small name server and web serve
 - Ctrl-C did nothing if it came while the network for the command was being built. A server then ran on, and the next Ctrl-C ended everything without a result. A test on a terminal showed it. After the fix, Ctrl-C at 80 different moments in the first 160 milliseconds ended the run each time.
 - A test suite that needs a database on the machine got an answer that did not say how to let it in. Now a note names `--host-port`.
 - With `--ignore`, the report said that no IPv4 use was seen that explains the failure, although it had just left one out. Now it says that this may be the reason.
+
+### Tried for 0.4.9
+
+The end-to-end tests ran with the release files, as a normal user, under sudo and as root. The images are the cloud images of the distributions, in an emulated machine.
+
+| System | Kernel | Normal user | sudo | root |
+|---|---|---|---|---|
+| Fedora 45, SELinux enforcing | 7.2.11 | passed | passed | passed |
+| Debian 13 | 6.12.122 | passed | passed | passed |
+| Debian 13, arm64 file on an emulated processor | 6.12.122 | passed | passed | passed |
+| Ubuntu 24.04 | 6.8.0-155 | not allowed there | passed | passed |
+| Debian 12 | 6.1.0-59 | passed | passed | passed |
+| AlmaLinux 9.9, SELinux enforcing | 5.14.0-741 | passed | passed | passed |
+| Fedora 32, SELinux enforcing | 5.6.6 | passed | passed | passed |
 
 ### Tried for 0.4.8
 
@@ -617,7 +641,7 @@ Cloud images of the distributions work as well and bring their own kernel, compi
 4. Write their SHA-256 sums to `release.sha256` and commit it.
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 
-v0.1.0 to v0.4.8 were made this way from 25 to 27 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
+v0.1.0 to v0.4.9 were made this way from 25 to 27 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
 
 ## Schedule
 

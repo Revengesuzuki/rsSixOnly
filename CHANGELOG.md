@@ -2,6 +2,12 @@
 
 Older versions are described on the [releases page](https://github.com/Revengesuzuki/rsSixOnly/releases) and in [PLAN.md](PLAN.md).
 
+## 0.4.9
+
+- If a name server of the machine is silent or refuses, the next one is asked, as the system itself does. Before, a command could fail only without IPv4 for that reason, and the answer was "could not check".
+- A program that looks up the machine's own name over IPv4 only is reported as `own-ipv4-address-needed`, also on systems where that name does not lead to a 127 address.
+- A program whose first thread has ended is reported by its name instead of its process number.
+
 ## 0.4.8
 
 - Ctrl-C in the moment before the command starts is no longer lost. Between two runs it ends everything.
