@@ -166,6 +166,8 @@ static Result run(std::vector<std::string> args, How how = {}) {
     pid_t pid = how.terminal ? forkpty(p, nullptr, nullptr, nullptr) : fork();
     if (pid == 0) {
         alarm(60);
+        // Opened first: the confined user may not get into a private home directory.
+        int program = open(args[0].c_str(), O_PATH | O_CLOEXEC);
         if (!how.terminal) {
             dup2(open("/dev/null", O_RDONLY), 0);
             dup2(p[1], 1);
@@ -184,7 +186,7 @@ static Result run(std::vector<std::string> args, How how = {}) {
         std::vector<char*> v;
         for (auto& a : args) v.push_back(a.data());
         v.push_back(nullptr);
-        execv(v[0], v.data());
+        fexecve(program, v.data(), environ);
         _exit(99);
     }
     if (!how.terminal) close(p[1]);
