@@ -303,8 +303,8 @@ int real(int argc, char** argv, Output& out) {
         if (interrupted()) throw std::runtime_error("could not check: interrupted");
         if (std::chrono::steady_clock::now() > patience) break;
         Known k;
-        if (auto a = dns::ask(o.resolvers[0], name, dns::kA)) k.hasA = !a->empty();
-        if (auto a = dns::ask(o.resolvers[0], name, dns::kAaaa)) k.hasAaaa = !a->empty();
+        if (auto a = dns::ask(o.resolvers, name, dns::kA)) k.hasA = !a->empty();
+        if (auto a = dns::ask(o.resolvers, name, dns::kAaaa)) k.hasAaaa = !a->empty();
         ctx.known[name] = k;
     }
     ctx.loopback4 = loopback4;
@@ -321,12 +321,14 @@ int real(int argc, char** argv, Output& out) {
     if (v.unexplained) {
         std::cerr << "rssixonly: the same with an IPv4 address that leads nowhere\n";
         o.sandbox.spare4 = true;
+        o.sandbox.hosts = files.hosts(true, o.sandbox.loopback4);
         spare = run();
         const Run* k = kept ? &*kept : nullptr;
         v = judge(n, six, ctx, &*spare, k);
         if (v.recovers) {
             std::cerr << "rssixonly: once more without IPv4\n";
             o.sandbox.spare4 = false;
+            o.sandbox.hosts = files.hosts(false, o.sandbox.loopback4);
             Run again = run();
             v = judge(n, six, ctx, &*spare, k, &again);
         }

@@ -63,12 +63,13 @@ Fd dial(const Addr& to, int type) {
 }  // namespace
 
 struct Relay::Question {
-    Fd up;
+    std::vector<Fd> up;
+    size_t first = 0, tried = 0, waiting = 0;  // resolvers
     int back;  // where the question came in
     sockaddr_storage peer;
     socklen_t peerLen = sizeof peer;
     std::vector<uint8_t> packet;
-    std::chrono::steady_clock::time_point asked = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point came = std::chrono::steady_clock::now(), asked = came;
 };
 
 // Side 0 is the program, side 1 the real destination.
@@ -97,7 +98,7 @@ Relay::Relay(Loop& loop, Sandbox& box, const RunOptions& o, Run& run) : loop_(lo
 
 Relay::~Relay() {
     while (!pipes_.empty()) finish(*pipes_.begin(), true);
-    for (auto& q : questions_) loop_.drop(q->up.get());
+    while (!questions_.empty()) forget(std::shared_ptr(questions_.front()));
     for (auto& [k, fd] : sockets_)
         if (fd) loop_.drop(fd.get());
 }
@@ -134,32 +135,47 @@ void Relay::answerDns(int fd, const Addr& at) {
         return;
     }
     learn({b, size_t(n)});
-    std::erase_if(questions_, [&](auto& old) {
-        if (std::chrono::steady_clock::now() - old->asked < std::chrono::seconds(15)) return false;
-        loop_.drop(old->up.get());
-        return true;
-    });
-    // Resolvers retry on their own, and a repeated question goes to the next server.
-    static size_t turn = 0;
-    for (size_t i = 0; i < o_.resolvers.size() && !q->up; ++i) q->up = dial(o_.resolvers[(turn + i) % o_.resolvers.size()], SOCK_DGRAM);
-    if (o_.resolvers.size() > 1 && questions_.size() > 4) ++turn;
+    q->first = dns::preferred;
     q->packet.assign(b, b + n);
-    if (!q->up || send(q->up.get(), b, size_t(n), 0) < 0) return failDns(*q);
     questions_.push_back(q);
-    loop_.watch(q->up.get(), EPOLLIN, [this, w = std::weak_ptr(q)](uint32_t) {
-        auto q = w.lock();
-        if (!q) return;
-        uint8_t r[65535];
-        ssize_t n = recv(q->up.get(), r, sizeof r, 0);
-        if (n > 0) {
-            learn({r, size_t(n)});
-            sendto(q->back, r, size_t(n), 0, reinterpret_cast<sockaddr*>(&q->peer), q->peerLen);
-        } else {
+    if (!askNext(q)) failDns(*q), forget(q);
+}
+
+// Asks one more of the machine's resolvers. False if there is none left.
+bool Relay::askNext(const std::shared_ptr<Question>& q) {
+    while (q->tried < o_.resolvers.size()) {
+        size_t which = (q->first + q->tried++) % o_.resolvers.size();
+        Fd up = dial(o_.resolvers[which], SOCK_DGRAM);
+        if (!up || send(up.get(), q->packet.data(), q->packet.size(), 0) < 0) continue;
+        int fd = up.get();
+        q->up.push_back(std::move(up));
+        q->asked = std::chrono::steady_clock::now();
+        ++q->waiting;
+        loop_.watch(fd, EPOLLIN, [this, fd, which, w = std::weak_ptr(q)](uint32_t) {
+            auto q = w.lock();
+            if (!q) return;
+            uint8_t r[65535];
+            ssize_t n = recv(fd, r, sizeof r, 0);
+            if (n > 0) learn({r, size_t(n)});
+            if (n >= 12 && !dns::unhelpful(r[3] & 15)) {
+                dns::preferred = which;
+                sendto(q->back, r, size_t(n), 0, reinterpret_cast<sockaddr*>(&q->peer), q->peerLen);
+                return forget(q);
+            }
+            loop_.drop(fd);
+            --q->waiting;
+            if (askNext(q) || q->waiting > 0) return;
             failDns(*q);
-        }
-        loop_.drop(q->up.get());
-        questions_.remove(q);
-    });
+            forget(q);
+        });
+        return true;
+    }
+    return false;
+}
+
+void Relay::forget(const std::shared_ptr<Question>& q) {
+    for (auto& fd : q->up) loop_.drop(fd.get());
+    questions_.remove(q);
 }
 
 // The machine's own resolver cannot be reached. Saying so spares the program the
@@ -206,9 +222,10 @@ void Relay::expect(Proto proto, const Addr& to) {
 std::vector<Addr> Relay::targets(const Addr& to, std::string& name) {
     if (to.scope() == Scope::Loopback) return {to};  // --host-port
     if (to.port == 53) {
-        for (auto& r : o_.resolvers)
-            if (to.scope() == Scope::Inside || r.v6 == to.v6) return {r};
-        return o_.resolvers;
+        auto all = o_.resolvers;
+        std::ranges::rotate(all, all.begin() + long(dns::preferred % all.size()));
+        if (to.scope() != Scope::Inside) std::ranges::stable_partition(all, [&](auto& r) { return r.v6 == to.v6; });
+        return all;
     }
     for (auto& [n, l] : run_.lookups)
         if ((to.v6 ? l.aaaa : l.a).contains(to.host())) {
@@ -220,7 +237,7 @@ std::vector<Addr> Relay::targets(const Addr& to, std::string& name) {
     if (to.v6 && !name.empty() && !o_.resolvers.empty())
         // Build machines often have no IPv6 of their own. The same name over
         // IPv4 is the next best thing.
-        if (auto a = dns::ask(o_.resolvers[0], name, dns::kA))
+        if (auto a = dns::ask(o_.resolvers, name, dns::kA))
             for (Addr x : *a)
                 if (!x.v6) x.port = to.port, out.push_back(x);
     return out;
@@ -290,6 +307,12 @@ void Relay::tick() {
     for (auto& p : pipes_)
         if (!p->connected && !p->next.empty() && now - p->since > kPatience) silent.push_back(p);
     for (auto& p : silent) dialNext(p);
+    // A resolver that says nothing must not keep the others from being asked. Systems
+    // move on after five seconds, or after one if they are told to.
+    for (auto& q : std::list(questions_)) {
+        if (now - q->came > std::chrono::seconds(15)) forget(q);
+        else if (now - q->asked >= std::chrono::seconds(1)) askNext(q);
+    }
 }
 
 void Relay::pump(const std::shared_ptr<Pipe>& p) {

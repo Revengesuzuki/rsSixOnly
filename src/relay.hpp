@@ -43,6 +43,8 @@ private:
     struct Question;
     void openDns(const Addr& at);
     void answerDns(int fd, const Addr& at);
+    bool askNext(const std::shared_ptr<Question>& q);
+    void forget(const std::shared_ptr<Question>& q);
     static void failDns(const Question& q);
     void accept(int listener, const Addr& to);
     std::vector<Addr> targets(const Addr& to, std::string& name);

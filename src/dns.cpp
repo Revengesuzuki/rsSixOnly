@@ -114,32 +114,30 @@ std::vector<uint8_t> local(std::span<const uint8_t> packet) {
     return r;
 }
 
-std::optional<std::vector<Addr>> ask(const Addr& resolver, const std::string& name, uint16_t type) {
+std::optional<std::vector<Addr>> ask(const std::vector<Addr>& resolvers, const std::string& name, uint16_t type) {
     static uint16_t id = uint16_t(getpid());
     auto q = question(++id, name, type);
     if (q.empty()) return std::nullopt;
-    Fd fd(socket(resolver.v6 ? AF_INET6 : AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
-    if (!fd) return std::nullopt;
-    sockaddr_storage ss;
-    socklen_t len = resolver.to(ss);
-    std::optional<std::vector<Addr>> out;
-    if (connect(fd.get(), reinterpret_cast<sockaddr*>(&ss), len) == 0) {
-        for (int tries = 0; tries < 2 && !out; ++tries) {
-            if (send(fd.get(), q.data(), q.size(), 0) < 0) break;
-            pollfd pf{fd.get(), POLLIN, 0};
-            while (!out && poll(&pf, 1, 1500) > 0) {
-                uint8_t b[4096];
-                ssize_t n = recv(fd.get(), b, sizeof b, 0);
-                if (n <= 0) break;
-                auto m = parse({b, size_t(n)});
-                if (!m || !m->response || m->id != id) continue;
-                // SERVFAIL and friends say nothing about the name.
-                if ((m->rcode != 0 && m->rcode != 3) || (m->cut && m->addresses.empty())) return std::nullopt;
-                out = m->addresses;
-            }
+    const size_t first = preferred;
+    for (size_t i = 0; i < 2 * resolvers.size(); ++i) {
+        size_t which = (first + i) % resolvers.size();
+        Fd fd(socket(resolvers[which].v6 ? AF_INET6 : AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+        sockaddr_storage ss;
+        socklen_t len = resolvers[which].to(ss);
+        if (!fd || connect(fd.get(), reinterpret_cast<sockaddr*>(&ss), len) < 0 || send(fd.get(), q.data(), q.size(), 0) < 0) continue;
+        pollfd pf{fd.get(), POLLIN, 0};
+        while (poll(&pf, 1, 1500) > 0) {
+            uint8_t b[4096];
+            ssize_t n = recv(fd.get(), b, sizeof b, 0);
+            if (n <= 0) break;
+            auto m = parse({b, size_t(n)});
+            if (!m || !m->response || m->id != id) continue;
+            if ((m->rcode != 0 && m->rcode != 3) || (m->cut && m->addresses.empty())) break;
+            preferred = which;
+            return m->addresses;
         }
     }
-    return out;
+    return std::nullopt;
 }
 
 }  // namespace six::dns

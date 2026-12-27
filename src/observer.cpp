@@ -75,10 +75,14 @@ Proto protoOf(int fd) {
 
 }  // namespace
 
-std::string who(int tgid) {
+std::string who(int tgid, int tid) {
     std::string dir = "/proc/" + std::to_string(tgid);
     char exe[4096];
     ssize_t n = readlink((dir + "/exe").c_str(), exe, sizeof exe);
+    if (n < 0 && tid) {  // the first thread has ended, and only the others know
+        dir = "/proc/" + std::to_string(tid);
+        n = readlink((dir + "/exe").c_str(), exe, sizeof exe);
+    }
     std::string name = n > 0 ? base(std::string(exe, size_t(n))) : "pid " + std::to_string(tgid);
     std::ifstream f(dir + "/cmdline");
     std::string first, arg;
@@ -120,7 +124,7 @@ void Observer::record(Act act, int tid, int sock, const Addr& given) {
     Addr a = given;
     Proto proto = protoOf(fd.get());
     if (proto == Proto::Other) {
-        if (act == Act::Connect || act == Act::Send) run_.events[{act, proto, a.host(), who(tgid)}]++;  // no real port
+        if (act == Act::Connect || act == Act::Send) run_.events[{act, proto, a.host(), who(tgid, tid)}]++;  // no real port
         return;
     }
     if (act == Act::Listen) {
@@ -139,7 +143,7 @@ void Observer::record(Act act, int tid, int sock, const Addr& given) {
         // The Listen that follows says more, but there is none if 127.0.0.1 is gone.
         if (act == Act::Bind && !outside && (s != Scope::Loopback || proto != Proto::Tcp)) return;
     }
-    run_.events[{act, proto, a, who(tgid)}]++;
+    run_.events[{act, proto, a, who(tgid, tid)}]++;
     if (act == Act::Connect || act == Act::Send) onOutbound_(proto, a);
 }
 
@@ -161,7 +165,7 @@ void Observer::look(int tid, int nr, const unsigned long long* arg, unsigned arc
         case SYS_bind: on(Act::Bind, readAddr(tid, arg[1], arg[2])); break;
         case SYS_listen: record(Act::Listen, tid, int(arg[0]), {}); break;
         case SYS_sendto:
-            if (wantsAddresses(tid, arg)) run_.askedOwn.insert(who(threadGroup(tid)));
+            if (wantsAddresses(tid, arg)) run_.askedOwn.insert(who(threadGroup(tid), tid));
             on(Act::Send, readAddr(tid, arg[4], arg[5]));
             break;
         case SYS_sendmsg:

@@ -29,7 +29,13 @@ std::vector<uint8_t> question(uint16_t id, const std::string& name, uint16_t typ
 // addresses that exist only on the private link (RFC 6303). Empty for the rest.
 std::vector<uint8_t> local(std::span<const uint8_t> packet);
 
-// Asks one resolver directly. nullopt means no usable answer came back.
-std::optional<std::vector<Addr>> ask(const Addr& resolver, const std::string& name, uint16_t type);
+// Asks the machine's resolvers one after the other. nullopt means no usable answer came back.
+std::optional<std::vector<Addr>> ask(const std::vector<Addr>& resolvers, const std::string& name, uint16_t type);
+
+// The resolver that answered last is asked first, so a silent one costs time only once.
+inline size_t preferred = 0;
+
+// SERVFAIL, NOTIMP and REFUSED say nothing about the name. Systems ask the next resolver then.
+constexpr bool unhelpful(int rcode) { return rcode == 2 || rcode == 4 || rcode == 5; }
 
 }  // namespace six::dns

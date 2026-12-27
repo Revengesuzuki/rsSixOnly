@@ -9,7 +9,7 @@ namespace six {
 
 // Reads the network calls the kernel reports and lets every one of them continue.
 // "python3 client.py", never the full command line: that may hold secrets.
-std::string who(int pid);
+std::string who(int pid, int tid = 0);
 
 class Observer {
 public:
