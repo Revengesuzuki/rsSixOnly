@@ -480,6 +480,8 @@ The end-to-end tests ran with the release files, as a normal user, under sudo an
 | AlmaLinux 9.9, SELinux enforcing | 5.14.0-741 | passed | passed | passed |
 | Fedora 32, SELinux enforcing | 5.6.6 | passed | passed | passed |
 
+The CI has not run for 0.4.9. Its build and its tests passed on Ubuntu 24.04 in an emulated machine, from the source, and a database on that machine was reachable with `--host-port`. The steps that use the action on the internet are missing.
+
 ### Tried for 0.4.8
 
 The end-to-end tests ran with the release files, as a normal user, under sudo and as root. The images are the cloud images of the distributions, in an emulated machine.
