@@ -121,6 +121,9 @@ struct Judge {
         for (auto& name : names)
             if (ignored(name, e.addr.port) || triedIpv6(r, name, e) || addressCheck(r, name, e)) return;
         auto& name = names.front();
+        for (size_t i = 1; i < names.size() && i < 4; ++i)
+            tail += (i == 1 ? " The address also belongs to " : ", ") + names[i];
+        if (names.size() > 1) tail += names.size() > 4 ? " and others." : ".";
         auto& l = r.lookups.at(name);
         std::string target = e.addr.port ? name + ":" + std::to_string(e.addr.port) : name;
         Known k;
@@ -308,9 +311,14 @@ struct Judge {
     // the programs that used it.
     void missedLoopback(const Run& r, const Run& kept) {
         const std::string why = "The command fails without 127.0.0.1 and works again with it, on a network that has only IPv6 otherwise.";
+        bool hidden = ignored("127.0.0.1", 0);
         for (int wide : {0, 1, 2}) {
             for (auto& [e, n] : kept.events) {
-                if (!local4(e) || e.act == Act::Bind || ignored(e.addr.ipText(), e.addr.port)) continue;
+                if (!local4(e) || e.act == Act::Bind) continue;
+                if (ignored(e.addr.ipText(), e.addr.port)) {
+                    hidden = true;
+                    continue;
+                }
                 if (e.proto == Proto::Udp && e.act == Act::Connect && wide < 2) continue;  // often only an address check
                 bool six = std::ranges::any_of(r.events, [&](auto& p) { return p.first.act == e.act && p.first.addr.v6 && p.first.proto == e.proto && p.first.who == e.who && p.first.addr.port == e.addr.port; });
                 if (six && wide < 1) continue;
@@ -318,7 +326,8 @@ struct Judge {
             }
             if (!v.findings.empty()) return;
         }
-        add(Kind::NoLoopback, "127.0.0.1", {Act::Connect, Proto::Other, *Addr::parse("127.0.0.1"), "the command"}, why, 1);
+        // What the user wants to ignore may well be the reason.
+        if (!hidden) add(Kind::NoLoopback, "127.0.0.1", {Act::Connect, Proto::Other, *Addr::parse("127.0.0.1"), "the command"}, why, 1);
     }
 
     static bool server(const Event& e) {

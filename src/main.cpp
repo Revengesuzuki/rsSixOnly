@@ -316,7 +316,7 @@ int real(int argc, char** argv, Output& out) {
         kept = run();
         v = judge(n, six, ctx, nullptr, &*kept);
     }
-    if (v.unexplained && !six.askedOwn.empty()) {
+    if (v.unexplained) {
         std::cerr << "rssixonly: the same with an IPv4 address that leads nowhere\n";
         o.sandbox.spare4 = true;
         spare = run();

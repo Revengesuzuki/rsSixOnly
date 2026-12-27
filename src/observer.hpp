@@ -8,6 +8,9 @@
 namespace six {
 
 // Reads the network calls the kernel reports and lets every one of them continue.
+// "python3 client.py", never the full command line: that may hold secrets.
+std::string who(int pid);
+
 class Observer {
 public:
     // onOutbound runs before the call continues, so the relay can get ready for it.
@@ -20,7 +23,6 @@ public:
 private:
     void look(int pid, int nr, const unsigned long long* args, unsigned arch);
     void record(Act act, int tid, int sock, const Addr& a);
-    std::string who(int tgid);
     bool gone(int tid, int sock) const;
 
     int fd_;

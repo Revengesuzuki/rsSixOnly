@@ -72,8 +72,7 @@ Proto protoOf(int fd) {
 
 }  // namespace
 
-// "python3 client.py", never the full command line: that may hold secrets.
-std::string Observer::who(int tgid) {
+std::string who(int tgid) {
     std::string dir = "/proc/" + std::to_string(tgid);
     char exe[4096];
     ssize_t n = readlink((dir + "/exe").c_str(), exe, sizeof exe);
