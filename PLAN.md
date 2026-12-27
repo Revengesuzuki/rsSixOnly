@@ -10,7 +10,7 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 - **127.0.0.1 stays.** A real IPv6-only machine still has it. `--no-loopback4` removes it, and then its use counts.
 - **Two runs at least.** The first has IPv4 and shows what the command does normally. A command that is already broken there is not blamed on IPv4.
 - **Another run only after a failure that nothing explains.** With `AI_ADDRCONFIG`, glibc does not return 127.0.0.1 when the machine has no other IPv4 address, and no system call shows that. This run has an IPv4 address that leads nowhere. If the command works again and uses 127.0.0.1 again, that was the reason. If it works and does not, one more run without IPv4 rules out chance, and the missing address is the finding.
-- **Ctrl-C ends one run of the command.** That is how people stop a server. A second one in the same run, or any other signal that ends programs, ends everything. The command gets five seconds, and what it started is cleaned up.
+- **Ctrl-C ends one run of the command.** That is how people stop a server. A second one in the same run, or any other signal that ends programs, ends everything. The command gets five seconds, and what it started is cleaned up. While no command is running, the first Ctrl-C ends everything.
 - **The kernel is the witness.** Network calls are read through seccomp notifications, so programs that bypass the C library are covered too. No call is changed or blocked, except that `io_uring` is reported as unavailable.
 - **Trying IPv4 as well is fine.** A connection counts only if the program did not try IPv6 for the same name. UDP `connect` calls that resolvers make to sort addresses do not count.
 - **It says "IPv4 dependency", not "bug".** Some are documented defaults.
@@ -63,9 +63,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 27 December 2026, version 0.4.7
+## State on 27 December 2026, version 0.4.8
 
-Working: both runs, the relay for TCP and DNS, all ten findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 0.4.7" and on an emulated arm64 machine, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
+Working: both runs, the relay for TCP and DNS, all ten findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 0.4.8" and on an emulated arm64 machine, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
 ### Not tried: a machine with IPv6 internet access
 
@@ -431,11 +431,44 @@ A script made one small change at a time: a comparison turned round, a number ra
 | Addresses, DNS, judge, report (unit tests) | 890 | 569 | in the next row |
 | The same and the list of ports (unit tests) | 942 | not counted | 767 |
 | Relay, run, options, sandbox, netlink, observer (end-to-end tests, one change in four) | 240 | 138 | 195 |
+| The same, all changes, with the code of 0.4.8 | 1224 | see below | 774 |
 
 Changes that do not compile are not in the table. Many of the unnoticed ones make no difference that a test could see, for example a time limit of 21 instead of 20, or a check that another one repeats. The unnoticed changes and reading the source led to these new tests: large transfers, a program with a name server of its own, the resolver of the system, the report in a file, the summary of a workflow, wrong options, the change of user under sudo, calls of 32-bit programs, binding to one address, how programs are named, the kernel's lists of sockets, `--ignore`, and leftovers in `/tmp`. Two of them failed, and 0.4.7 fixes that:
 
 - A program that looks for its own IPv4 address with `ioctl` got "could not check". The extra run took place only after a netlink question.
 - With `--no-loopback4` and `--ignore :PORT`, a command that failed because of that port was reported as "127.0.0.1 needed" all the same.
+
+For 0.4.8 every change in the second half of the table was tried, not one in four. The tests of 0.4.7 noticed 377 of 676 that were picked at random. That is less than the 195 of 240 above. Why was not looked into; the script was written anew and may choose other places. Nearly half of the changes that go unnoticed raise a number, for example the size of a buffer. New tests cover what the others showed:
+
+- `sendmsg` and `sendmmsg`, a connection from a second thread, a UDP server on IPv4 only, a unix socket, a server that cuts the connection, and names from `/etc/hosts` and from a search domain
+- a command that ignores SIGTERM, Ctrl-C on a real terminal, the hint after ten seconds, and what goes on running after SIGKILL
+- a sandbox that cannot be set up, a system where users may not create a network, a resolver that is not there, the group of a normal user, and the processor time of a quiet connection
+
+One of these tests failed on Linux 5.6. A call on a socket that could not be inspected was left out without a word, because old kernels have another number for one of the calls. 0.4.8 uses the old number, which new kernels still take.
+
+The test with a server that does not answer now and then found one that did. The kernel had not yet added the route when the test filled the queue of that server. The test waits for it now.
+
+### The README, tried again for 0.4.8
+
+Every command in it was run on Debian 13, with a small name server and web server in place of the internet. The output matches the example. The action was not part of this; the CI runs it.
+
+- Ctrl-C did nothing if it came while the network for the command was being built. A server then ran on, and the next Ctrl-C ended everything without a result. A test on a terminal showed it. After the fix, Ctrl-C at 80 different moments in the first 160 milliseconds ended the run each time.
+- A test suite that needs a database on the machine got an answer that did not say how to let it in. Now a note names `--host-port`.
+- With `--ignore`, the report said that no IPv4 use was seen that explains the failure, although it had just left one out. Now it says that this may be the reason.
+
+### Tried for 0.4.8
+
+The end-to-end tests ran with the release files, as a normal user, under sudo and as root. The images are the cloud images of the distributions, in an emulated machine.
+
+| System | Kernel | Normal user | sudo | root |
+|---|---|---|---|---|
+| Fedora 45, SELinux enforcing | 7.2.11 | passed | passed | passed |
+| Debian 13 | 6.12.122 | passed | passed | passed |
+| Debian 13, arm64 file on an emulated processor | 6.12.122 | passed | passed | passed |
+| Ubuntu 24.04 | 6.8.0-155 | not allowed there | passed | passed |
+| Debian 12 | 6.1.0-59 | passed | passed | passed |
+| AlmaLinux 9.9, SELinux enforcing | 5.14.0-741 | passed | passed | passed |
+| Fedora 32, SELinux enforcing | 5.6.6 | passed | passed | passed |
 
 ### Tried for 0.4.7
 
@@ -561,7 +594,7 @@ Next, in this order:
 Known gaps:
 
 - 127.0.0.1 through `AI_ADDRCONFIG` is reported only if the command fails because of it.
-- If the first thread of a program has ended and the others go on, their sockets cannot be inspected. The answer is then "could not check".
+- If the first thread of a program has ended and the others go on, their sockets cannot be inspected before Linux 6.9. The answer is then "could not check".
 - Ping and other packets without TCP or UDP get a note, unless the command fails without them.
 - A port whose number changes is not counted, also if others find it through a directory.
 - The rule for a port that disappears has met one real program so far, the one that led to it.
@@ -584,7 +617,7 @@ Cloud images of the distributions work as well and bring their own kernel, compi
 4. Write their SHA-256 sums to `release.sha256` and commit it.
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 
-v0.1.0 to v0.4.7 were made this way from 25 to 27 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
+v0.1.0 to v0.4.8 were made this way from 25 to 27 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
 
 ## Schedule
 

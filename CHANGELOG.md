@@ -2,6 +2,14 @@
 
 Older versions are described on the [releases page](https://github.com/Revengesuzuki/rsSixOnly/releases) and in [PLAN.md](PLAN.md).
 
+## 0.4.8
+
+- Ctrl-C in the moment before the command starts is no longer lost. Between two runs it ends everything.
+- A program whose first thread has ended is checked as well, on Linux 6.9 and newer. Before, the answer was "could not check".
+- On old kernels, seen with Linux 5.6, a call on a socket that could not be inspected was left out without a word. Now the answer is "could not check".
+- If the command fails and it looked for a service on this machine that is not there, a note names `--host-port`.
+- "Could not check" says so when something that `--ignore` hides may be the reason.
+
 ## 0.4.7
 
 - After every failure that nothing explains, the command now also runs with an IPv4 address that leads nowhere. Before, that happened only if a program asked for the machine's addresses in the usual way, so programs that use the older `ioctl` calls got "could not check".
