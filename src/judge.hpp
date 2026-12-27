@@ -80,6 +80,7 @@ struct Context {
     std::map<Addr, std::string> hostsFile;
     std::set<Addr> own;            // addresses of the machine itself
     std::set<std::string> ignore;  // names, addresses or :port
+    std::set<uint16_t> hostPorts;  // ports of the machine that the command can reach
     bool loopback4 = true;         // false: 127.0.0.1 is gone in the run without IPv4
 };
 

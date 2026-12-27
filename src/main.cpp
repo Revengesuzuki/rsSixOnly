@@ -300,6 +300,7 @@ int real(int argc, char** argv, Output& out) {
     // A resolver that stays silent must not hold up the report for minutes.
     auto patience = std::chrono::steady_clock::now() + std::chrono::seconds(20);
     for (auto& name : namesToCheck(n, six)) {
+        if (interrupted()) throw std::runtime_error("could not check: interrupted");
         if (std::chrono::steady_clock::now() > patience) break;
         Known k;
         if (auto a = dns::ask(o.resolvers[0], name, dns::kA)) k.hasA = !a->empty();
@@ -307,6 +308,7 @@ int real(int argc, char** argv, Output& out) {
         ctx.known[name] = k;
     }
     ctx.loopback4 = loopback4;
+    ctx.hostPorts = hostPorts;
     std::optional<Run> kept;
     Verdict v = judge(n, six, ctx);
     if (v.unexplained && !loopback4) {

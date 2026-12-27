@@ -53,10 +53,13 @@ int threadGroup(int tid) {
 std::string base(const std::string& p) { return p.substr(p.find_last_of('/') + 1); }
 
 // Our own copy of the program's socket.
-Fd borrow(int tgid, int sock) {
+Fd borrow(int tgid, int tid, int sock) {
     Fd p(int(syscall(SYS_pidfd_open, tgid, 0)));
-    if (!p) return {};
-    return Fd(int(syscall(SYS_pidfd_getfd, p.get(), sock, 0)));
+    if (Fd s(p ? int(syscall(SYS_pidfd_getfd, p.get(), sock, 0)) : -1); s) return s;
+    // If the first thread has ended, only the others have the sockets. A single
+    // thread can be asked since Linux 6.9, where O_EXCL means PIDFD_THREAD.
+    Fd t(int(syscall(SYS_pidfd_open, tid, O_EXCL)));
+    return Fd(t ? int(syscall(SYS_pidfd_getfd, t.get(), sock, 0)) : -1);
 }
 
 Proto protoOf(int fd) {
@@ -94,19 +97,21 @@ std::string who(int tgid) {
 // Whether there is nothing to look at: the program was killed during the call, or
 // it passed a number that is no socket.
 bool Observer::gone(int tid, int sock) const {
+    // Old kernels, such as Linux 5.6, know only this number. New ones still take it.
+    constexpr auto kIsValid = SECCOMP_IOR(2, __u64);
     struct stat st;
-    return ioctl(fd_, SECCOMP_IOCTL_NOTIF_ID_VALID, &call_) < 0 ||
+    return ioctl(fd_, kIsValid, &call_) < 0 ||
            lstat(("/proc/" + std::to_string(tid) + "/fd/" + std::to_string(sock)).c_str(), &st) < 0;
 }
 
 void Observer::record(Act act, int tid, int sock, const Addr& given) {
     int tgid = threadGroup(tid);
-    Fd fd = borrow(tgid, sock);
+    Fd fd = borrow(tgid, tid, sock);
     // The threads of a program do not end all at once.
     for (int tries = 0; !fd && tries < 5 && run_.blind.empty(); ++tries) {
         if (gone(tid, sock)) return;
         usleep(2000);
-        fd = borrow(tgid, sock);
+        fd = borrow(tgid, tid, sock);
     }
     if (!fd) {
         run_.blind.insert("Some sockets could not be inspected, so part of the run was not checked.");

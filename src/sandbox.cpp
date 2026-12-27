@@ -257,6 +257,11 @@ Fd boundSocket(int type, const Addr& a) {
 }
 
 [[noreturn]] void commandProcess(const Sandbox::Options& o, const Caller& caller, const Permissions& rights, int ctl, int ready, int go) {
+    // Ctrl-C waits until the command itself can get it.
+    sigset_t ctrlC, before;
+    sigemptyset(&ctrlC);
+    sigaddset(&ctrlC, SIGINT);
+    sigprocmask(SIG_BLOCK, &ctrlC, &before);
     try {
         prctl(PR_SET_PDEATHSIG, SIGKILL);
         if (unshare(CLONE_NEWNET | CLONE_NEWNS) < 0) failErrno("creating a network namespace");
@@ -303,6 +308,9 @@ Fd boundSocket(int type, const Addr& a) {
     for (auto& a : o.command) argv.push_back(const_cast<char*>(a.c_str()));
     argv.push_back(nullptr);
     signal(SIGPIPE, SIG_DFL);
+    struct sigaction was;
+    if (sigaction(SIGINT, nullptr, &was) == 0 && was.sa_handler != SIG_IGN) signal(SIGINT, SIG_DFL);
+    sigprocmask(SIG_SETMASK, &before, nullptr);
     execvp(argv[0], argv.data());
     int err = errno;
     sendPacket(ctl, {Tag::NoStart, err, {}, {}});

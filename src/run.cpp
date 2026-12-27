@@ -15,12 +15,12 @@
 namespace six {
 namespace {
 
-volatile sig_atomic_t ctrlC = 0, over = 0;
+volatile sig_atomic_t running = 0, ctrlC = 0, over = 0;
 
 }  // namespace
 
 void onSignal(int sig) {
-    if (sig != SIGINT || ctrlC) over = 1;
+    if (sig != SIGINT || ctrlC || !running) over = 1;
     else ctrlC = 1;
 }
 
@@ -40,8 +40,11 @@ static void explainWaiting(const Run& run) {
 Run runCommand(const RunOptions& o) {
     using Clock = std::chrono::steady_clock;
     ctrlC = 0;
+    running = 1;
     Run run;
+    if (over) return run;
     Sandbox box(o.sandbox);
+    const bool early = ctrlC;  // the command was not there yet
     Loop loop;
     Relay relay(loop, box, o, run);
     Observer observer(box.notifyFd(), run, [&](Proto p, const Addr& a) { relay.expect(p, a); });
@@ -61,13 +64,14 @@ Run runCommand(const RunOptions& o) {
         relay.tick();
         if (ctrlC && !run.stopped) {
             run.stopped = true;
-            if (!isatty(0)) box.signalCommand(SIGINT);  // a terminal has told the command already
+            if (early || !isatty(0)) box.signalCommand(SIGINT);  // a terminal has told the command already
         }
         if (o.stopAfter == 0 && !ctrlC && now - start >= std::chrono::seconds(10)) explainWaiting(run);
         bool enough = over || (o.stopAfter > 0 && now - start >= std::chrono::seconds(o.stopAfter));
         if (enough && sent == 0) box.signalCommand(SIGTERM), sent = 1, asked = now, run.stopped = true;
         if (sent == 1 && now - asked >= std::chrono::seconds(5)) box.signalCommand(SIGKILL), sent = 2;
     }
+    running = 0;
     auto ended = Clock::now();
     if (ctrlC) run.stopped = true;
     loop.drop(box.control());
