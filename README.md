@@ -1,8 +1,10 @@
-# rsSixOnly
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/banner-light.webp"><img width="100%" src="docs/images/art/banner-dark.webp" alt="rsSixOnly. Two dice that show a six on every side."></picture>
 
 **Which of your program's connections die when IPv4 is gone?**
 
 Your machine has IPv4 and so does your CI, so nothing tells you that a client asks only for IPv4 addresses or that a server listens on `0.0.0.0` alone. Someone on an IPv6-only network finds out instead.
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Your program runs normally. Then it runs without IPv4. Connections that die are listed."></picture>
 
 Put `rssixonly --` in front of a command:
 
@@ -25,6 +27,8 @@ The command runs twice, first normally and then on a network that has only IPv6.
 
 ## Install
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/install-light.webp"><img align="right" width="110" src="docs/images/art/install-dark.webp" alt=""></picture>
+
 Each [release](https://github.com/Revengesuzuki/rsSixOnly/releases) has a ready program that needs no libraries, one for x86-64 and one for arm64 (`aarch64`):
 
 ```sh
@@ -46,6 +50,8 @@ Your own internet connection does not need IPv6, only the kernel does. A machine
 Ubuntu 24.04 and some other systems do not let normal users create a network. The program then ends with "could not check" and "Permission denied" or "Operation not permitted". Use `sudo -E env "PATH=$PATH" rssixonly -- command`. The command itself still runs as you.
 
 ## What to run
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/use-light.webp"><img align="right" width="110" src="docs/images/art/use-dark.webp" alt=""></picture>
 
 Give it something that reaches out or that opens a port. The command is started directly, without a shell. For a pipe or several commands, use `sh -c`:
 
@@ -74,6 +80,8 @@ rssixonly --host-port 5432 -- ./run-tests.sh
 ```
 
 `rssixonly --help` lists the other options.
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
 ## Exit codes
 
@@ -104,6 +112,8 @@ A program that tries IPv6 and also IPv4 is not reported, and neither is anything
 
 ## In a workflow
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
+
 ```yaml
 - uses: Revengesuzuki/rsSixOnly@main
   with:
@@ -113,6 +123,8 @@ A program that tries IPv6 and also IPv4 is not reported, and neither is anything
 
 The step fails on exit codes 1 and 2. Findings appear as warnings and on the summary page of the workflow run.
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
+
 ## How it works
 
 Both runs happen in a network of their own. The kernel reports each `connect`, `bind`, `listen` and `send` call to rsSixOnly and then carries it out as usual, so Go programs that bypass the C library are covered too.
@@ -120,6 +132,8 @@ Both runs happen in a network of their own. The kernel reports each `connect`, `
 DNS questions go to your own resolver. IPv6 connections are passed on to the real destination. If your machine has no IPv6, they go to the IPv4 address of the same name, and a note says that the server itself was not checked.
 
 ## Limits
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/limits-light.webp"><img align="right" width="110" src="docs/images/art/limits-dark.webp" alt=""></picture>
 
 - It has not been tried on a machine that has IPv6 internet access, only with IPv6 servers on the same machine.
 - Nobody answers a program that searches the local network with multicast or broadcast, so the connection that would follow is not seen.
@@ -132,5 +146,7 @@ DNS questions go to your own resolver. IPv6 connections are passed on to the rea
 - Only code that runs can be checked.
 
 ## License
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/license-light.webp"><img align="right" width="110" src="docs/images/art/license-dark.webp" alt=""></picture>
 
 GPL-3.0-or-later. Keep the [NOTICE](NOTICE) file with every copy.
