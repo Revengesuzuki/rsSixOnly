@@ -11,13 +11,18 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 static bool talk(int fd) {
@@ -94,7 +99,9 @@ static int ownDns(const std::string& ip, bool tcp) {
     char b[512];
     for (int i = 0; i < (tcp ? 2 : 1); ++i)  // the server of the tests answers two questions at once
         if (send(fd, from, n, 0) != ssize_t(n)) return 5;
-    return recv(fd, b, sizeof b, 0) > 30 ? 0 : 6;
+    ssize_t got = recv(fd, b, sizeof b, 0);
+    if (got > 12 && (b[3] & 15) == 2) std::puts("SERVFAIL");
+    return got > 30 ? 0 : 6;
 }
 
 static int server(int family, int port, bool loopback = false) {
@@ -154,6 +161,24 @@ static int search(bool v6) {
         sent += (v6 ? sendto(fd, "x", 1, 0, reinterpret_cast<sockaddr*>(&s6), sizeof s6) : sendto(fd, "x", 1, 0, reinterpret_cast<sockaddr*>(&s4), sizeof s4)) == 1;
     }
     return v6 && !sent;
+}
+
+// One call with a message to each address.
+static int sendMessages(std::vector<std::string> ips) {
+    int fd = socket(AF_INET6, SOCK_DGRAM, 0);
+    std::vector<sockaddr_in6> to(ips.size());
+    std::vector<mmsghdr> m(ips.size());
+    char x = 'x';
+    iovec io{&x, 1};
+    for (size_t i = 0; i < ips.size(); ++i) {
+        to[i].sin6_family = AF_INET6;
+        to[i].sin6_port = htons(7007);
+        inet_pton(AF_INET6, ips[i].c_str(), &to[i].sin6_addr);
+        m[i].msg_hdr = {&to[i], sizeof to[i], &io, 1, nullptr, 0, 0};
+    }
+    if (m.size() == 1) (void)!sendmsg(fd, &m[0].msg_hdr, 0);
+    else (void)!sendmmsg(fd, m.data(), unsigned(m.size()), 0);
+    return 0;
 }
 
 static int direct(const char* ip, bool mapped) {
@@ -218,6 +243,36 @@ int main(int argc, char** argv) {
     if (m == "own-dns") return ownDns(a, argc > 3);
     if (m == "ask4") return client(a.c_str(), AF_INET, 0, SOCK_STREAM);
     if (m == "use4") return client(a.c_str(), AF_UNSPEC, AF_INET, SOCK_STREAM);
+    if (m == "thread") {  // like programs that leave the network to another thread
+        int e = 1;
+        std::thread([&] { e = client(a.c_str(), AF_INET, 0, SOCK_STREAM); }).join();
+        return e;
+    }
+    if (m == "first-thread-gone") {
+        std::thread([a] {
+            usleep(200000);
+            std::_Exit(client(a.c_str(), AF_INET, 0, SOCK_STREAM));
+        }).detach();
+        pthread_exit(nullptr);
+    }
+    if (m == "messages") return sendMessages({argv + 2, argv + argc});
+    if (m == "reset") {  // the server cuts the connection, which must not look like its normal end
+        addrinfo h{}, *r = nullptr;
+        h.ai_family = AF_INET6;
+        h.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(a.c_str(), "7007", &h, &r)) return 3;
+        int fd = socket(AF_INET6, SOCK_STREAM, 0);
+        char b;
+        if (connect(fd, r->ai_addr, r->ai_addrlen) || send(fd, "reset", 5, 0) != 5) return 4;
+        return recv(fd, &b, 1, 0) < 0 && errno == ECONNRESET ? 0 : 5;
+    }
+    if (m == "idle") {  // a connection that has nothing to say
+        addrinfo h{}, *r = nullptr;
+        h.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(a.c_str(), "7007", &h, &r)) return 3;
+        int fd = socket(r->ai_family, SOCK_STREAM, 0);
+        return connect(fd, r->ai_addr, r->ai_addrlen) == 0 && talk(fd) ? sleep(3), 0 : 4;
+    }
     if (m == "udp-any") return client(a.c_str(), AF_UNSPEC, 0, SOCK_DGRAM);
     if (m == "udp4") return client(a.c_str(), AF_INET, 0, SOCK_DGRAM);
     if (m == "direct") return direct(a.c_str(), false);
@@ -246,6 +301,19 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (m == "listen4") return server(AF_INET, 7008) < 0;
+    if (m == "listen4-udp") {
+        sockaddr_in s{};
+        s.sin_family = AF_INET;
+        s.sin_port = htons(7008);
+        return bind(socket(AF_INET, SOCK_DGRAM, 0), reinterpret_cast<sockaddr*>(&s), sizeof s) ? 1 : 0;
+    }
+    if (m == "unix") {  // a server and a client that need no network
+        sockaddr_un s{};
+        s.sun_family = AF_UNIX;
+        std::strcpy(s.sun_path + 1, "rssixonly.probe");
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        return bind(fd, reinterpret_cast<sockaddr*>(&s), sizeof s) || listen(fd, 1) || connect(socket(AF_UNIX, SOCK_STREAM, 0), reinterpret_cast<sockaddr*>(&s), sizeof s);
+    }
     if (m == "listen4-config") {  // like servers that resolve their address with AI_ADDRCONFIG
         addrinfo h{}, *r = nullptr;
         h.ai_flags = AI_ADDRCONFIG;
@@ -302,6 +370,22 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
         return pause(), 0;
     }
+    if (m == "wait") return usleep(300000), std::puts("ready"), std::fflush(stdout), pause(), 0;
+    if (m == "stubborn") {  // SIGTERM is not enough
+        signal(SIGTERM, SIG_IGN);
+        return server(AF_INET6, 7008) < 0 ? 1 : (pause(), 0);
+    }
+    if (m == "fresh") {  // signals as a shell would leave them, and no io_uring
+        sigset_t blocked;
+        sigprocmask(SIG_BLOCK, nullptr, &blocked);
+        for (int sig : {SIGINT, SIGPIPE, SIGTERM, SIGCHLD}) {
+            struct sigaction was;
+            if (sigismember(&blocked, sig) || sigaction(sig, nullptr, &was) || was.sa_handler != SIG_DFL) return 5;
+        }
+        char params[256] = {};
+        return syscall(SYS_io_uring_setup, 1, params) < 0 && errno == ENOSYS ? 0 : 6;
+    }
+    if (m == "ids") return getuid() == uid_t(std::atoi(argv[2])) && getgid() == gid_t(std::atoi(argv[3])) ? 0 : 5;
     if (m == "serve-all") {  // wants every address it was told to use, and gives up quietly
         int one = server(AF_INET6, 7008), two = server(AF_INET, 7008, true);
         return one < 0 || two < 0 ? 0 : (pause(), 0);
@@ -362,6 +446,13 @@ int main(int argc, char** argv) {
         int n = getgroups(256, groups);
         bool root = n < 0;
         for (int i = 0; i < n; ++i) root |= groups[i] == 0;
+        // A static program cannot ask the C library for this everywhere.
+        std::set<gid_t> own;
+        if (FILE* f = popen(("id -G " + std::string(name ? name : "")).c_str(), "r")) {
+            for (gid_t g; std::fscanf(f, "%u", &g) == 1;) own.insert(g);
+            pclose(f);
+        }
+        if (own.empty() || std::set(groups, groups + std::max(n, 0)) != own) return 6;
         uid_t r, e, s;
         getresuid(&r, &e, &s);
         const std::string home = getenv("HOME") ? getenv("HOME") : "", user = getenv("USER") ? getenv("USER") : "", login = getenv("LOGNAME") ? getenv("LOGNAME") : "";

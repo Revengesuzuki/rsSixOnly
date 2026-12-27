@@ -4,12 +4,14 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pty.h>
 #include <sched.h>
 #include <signal.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -23,6 +25,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -51,6 +54,7 @@ static std::vector<uint8_t> dnsAnswer(std::span<const uint8_t> packet) {
         {{"real.test", 1}, "198.51.100.17"}, {{"real.test", 28}, "2001:db8:5::17"},
         {{"closed.test", 1}, "198.51.100.17"}, {{"closed.test", 28}, "2001:db8:5::18"},
         {{"silent.test", 1}, "198.51.100.17"}, {{"silent.test", 28}, "2001:db8:5::19"},
+        {{"inside.lab.test", 1}, "198.51.100.17"}, {{"inside.lab.test", 28}, "2001:db8:5::17"},
         {{"broken.test", 1}, "198.51.100.9"}, {{"long.test", 1}, "198.51.100.10"}};
     auto q = six::dns::parse(packet);
     if (!q) return {};
@@ -110,8 +114,14 @@ static void echoServer(int fd) {
         int c = accept(fd, nullptr, nullptr);
         std::thread([c] {
             char b[4096];
-            for (ssize_t n; (n = recv(c, b, sizeof b, 0)) > 0;)
+            for (ssize_t n; (n = recv(c, b, sizeof b, 0)) > 0;) {
+                if (std::string_view(b, size_t(n)) == "reset") {
+                    linger l{1, 0};
+                    setsockopt(c, SOL_SOCKET, SO_LINGER, &l, sizeof l);
+                    break;
+                }
                 if (send(c, b, size_t(n), MSG_NOSIGNAL) != n) break;
+            }
             close(c);
         }).detach();
     }
@@ -128,44 +138,68 @@ static std::set<std::string> leftBehind() {
 struct Result {
     int code;
     std::string out;
+    double cpu;  // seconds, with everything that was started
 };
 
-// Sends sig to the program each time the command says that it is ready.
-static Result run(std::vector<std::string> args, int sig, const char* summary = nullptr) {
-    int p[2];
-    if (pipe(p)) return {-1, ""};
-    pid_t pid = fork();
+struct How {
+    int sig = 0;                // sent to the program each time cue appears in the output
+    const char* cue = "ready";
+    bool terminal = false;      // Ctrl-C is pressed on a terminal instead
+    const char* summary = nullptr;
+    rlim_t files = 256;         // see "many"
+    bool confined = false;      // where a normal user may not create a network
+};
+
+static void confine() {
+    const auto uid = geteuid(), gid = getegid();
+    auto put = [](const char* path, const std::string& text) { std::ofstream(path) << text; };
+    if (unshare(CLONE_NEWUSER)) return;
+    put("/proc/self/setgroups", "deny");
+    put("/proc/self/uid_map", "1000 " + std::to_string(uid) + " 1");
+    put("/proc/self/gid_map", "1000 " + std::to_string(gid) + " 1");
+    put("/proc/sys/user/max_user_namespaces", "0");  // counts for this namespace only
+}
+
+static Result run(std::vector<std::string> args, How how = {}) {
+    int p[2] = {-1, -1};
+    if (!how.terminal && pipe(p)) return {-1, "", 0};
+    pid_t pid = how.terminal ? forkpty(p, nullptr, nullptr, nullptr) : fork();
     if (pid == 0) {
         alarm(60);
-        dup2(open("/dev/null", O_RDONLY), 0);
-        dup2(p[1], 1);
-        dup2(p[1], 2);
-        close(p[0]);
-        close(p[1]);
+        if (!how.terminal) {
+            dup2(open("/dev/null", O_RDONLY), 0);
+            dup2(p[1], 1);
+            dup2(p[1], 2);
+            close(p[0]);
+            close(p[1]);
+        }
         unsetenv("GITHUB_ACTIONS");
-        if (summary) setenv("GITHUB_ACTIONS", "true", 1), setenv("GITHUB_STEP_SUMMARY", summary, 1);
+        if (how.summary) setenv("GITHUB_ACTIONS", "true", 1), setenv("GITHUB_STEP_SUMMARY", how.summary, 1);
         signal(SIGINT, SIG_DFL);
         rlimit l;
         getrlimit(RLIMIT_NOFILE, &l);
-        l.rlim_cur = 256;  // see "many"
+        l.rlim_cur = how.files;
         setrlimit(RLIMIT_NOFILE, &l);
+        if (how.confined) unsetenv("SUDO_UID"), confine();
         std::vector<char*> v;
         for (auto& a : args) v.push_back(a.data());
         v.push_back(nullptr);
         execv(v[0], v.data());
         _exit(99);
     }
-    close(p[1]);
+    if (!how.terminal) close(p[1]);
     Result r{};
     char b[4096];
     for (ssize_t n; (n = read(p[0], b, sizeof b)) > 0;) {
         size_t old = r.out.size();
         r.out.append(b, size_t(n));
-        if (sig && r.out.find("ready", old) != std::string::npos) kill(pid, sig);
+        if (how.sig && r.out.find(how.cue, old) != std::string::npos) how.terminal ? void(!write(p[0], "\3", 1)) : void(kill(pid, how.sig));
     }
     close(p[0]);
     int st;
-    waitpid(pid, &st, 0);
+    rusage u{};
+    wait4(pid, &st, 0, &u);
+    r.cpu = double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6;
     r.code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
     return r;
 }
@@ -191,7 +225,7 @@ int main(int argc, char** argv) {
         char dir[] = "/tmp/e2e.XXXXXX", own[256] = {};
         gethostname(own, sizeof own - 1);
         hosts = std::string(mkdtemp(dir)) + "/hosts";
-        std::ofstream(hosts) << "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 " << own << "\n";
+        std::ofstream(hosts) << "127.0.0.1 localhost\n::1 localhost\n8.8.8.8 listed.test # a comment\n127.0.1.1 " << own << "\n";
         chmod(dir, 0755);
         mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr);
         if (mount(hosts.c_str(), "/etc/hosts", nullptr, MS_BIND, nullptr)) std::perror("mounting /etc/hosts");
@@ -203,11 +237,12 @@ int main(int argc, char** argv) {
     }
     if (real) {
         // A full queue that nobody empties: new connections get no answer at all.
-        int full = bound(SOCK_STREAM, port, "2001:db8:5::19");
+        // The kernel can take a moment to add the route to a new address.
+        int full = bound(SOCK_STREAM, port, "2001:db8:5::19"), one = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
         listen(full, 0);
         sockaddr_storage ss;
         socklen_t n = Addr::parse("2001:db8:5::19", port)->to(ss);
-        for (int i = 0; i < 3; ++i) (void)!connect(socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), reinterpret_cast<sockaddr*>(&ss), n);
+        for (int i = 0; i < 500 && connect(one, reinterpret_cast<sockaddr*>(&ss), n); ++i) usleep(10000);
     }
     std::thread(dnsServer, bound(SOCK_DGRAM, dnsPort)).detach();
     std::thread(dnsOverTcp, bound(SOCK_STREAM, dnsPort)).detach();
@@ -218,7 +253,7 @@ int main(int argc, char** argv) {
         std::vector<std::string> options, command;
         int code;
         std::string has, hasNot;
-        int sig = 0;
+        How how{};
     };
     const std::string none = "IPv4 dependenc", kFine = "no IPv4 dependency";
     std::vector<Case> cases{
@@ -226,6 +261,7 @@ int main(int argc, char** argv) {
         {{}, {"once", "dual.test", "/tmp/rssixonly.probe"}, 2, "Only the normal run used the network", "IPv4 dependency"},
         {{"--once"}, {"any", "six.test"}, 0, kFine, ""},
         {{}, {"ask4", "dual.test"}, 1, "never looked up: dual.test:7007", "fails in the normal run"},
+        {{"--once"}, {"ask4", "dual.test"}, 1, "The name does have an AAAA record", "normal run\n"},
         {{}, {"use4", "dual.test"}, 1, "known but not tried: dual.test:7007", "fails in the normal run"},
         {{}, {"any", "four.test"}, 1, "no IPv6 address: four.test:7007", ""},
         {{}, {"tcp-dns", "dual.test"}, 0, kFine, "fails in the normal run"},
@@ -239,7 +275,12 @@ int main(int argc, char** argv) {
         {{}, {"own-dns", "2001:4860:4860::8888", "tcp"}, 0, kFine, "fails in the normal run"},
         {{}, {"bad-socket"}, 0, kFine, ""},
         {{}, {"killed"}, 0, kFine, ""},
-        {{"--ignore", "four.test"}, {"any", "four.test"}, 2, "could not check", "Destination has"},
+        {{"--ignore", "four.test"}, {"any", "four.test"}, 2, "except perhaps what --ignore hides", "Destination has"},
+        {{}, {"reset", "dual.test"}, 0, kFine, "fails in the normal run"},
+        {{}, {"thread", "dual.test"}, 1, "never looked up: dual.test:7007", "could not be inspected"},
+        {{}, {"messages", "::ffff:8.8.8.8"}, 1, "used directly: 8.8.8.8:7007 (udp)", ""},
+        {{}, {"messages", "::1", "::ffff:8.8.8.8"}, 1, "used directly: 8.8.8.8:7007 (udp)", ""},
+        {{"--dns", "127.0.0.1:1"}, {"own-dns", "8.8.8.8"}, 1, "SERVFAIL", ""},
         {{"--ignore", ":7007"}, {"ask4", "dual.test"}, 2, "could not check", "never looked up"},
         {{}, {"udp4", "dual.test"}, 1, "never looked up: dual.test:7007 (udp)", ""},
         {{}, {"udp-any", "dual.test"}, 0, kFine, ""},
@@ -251,6 +292,8 @@ int main(int argc, char** argv) {
         {{}, {"udp-connect", "2001:db8::1"}, 2, "nothing to check", ""},
         {{}, {"udp-connect", "2001:db8::1", "send"}, 0, kFine, ""},
         {{}, {"listen4"}, 1, "Listens on IPv4 only: port 7008", ""},
+        {{}, {"listen4-udp"}, 1, "Listens on IPv4 only: port 7008 (udp)", ""},
+        {{}, {"unix"}, 2, "neither TCP nor UDP", "fails in the normal run"},
         {{}, {"listen4-config"}, 1, "the program opened no port", ""},
         {{}, {"listen4-config", "extra"}, 1, "Listens on IPv4 only: port 7008", ""},
         {{}, {"listen-any-port"}, 2, "different in each run", "Listens on IPv4 only"},
@@ -264,8 +307,13 @@ int main(int argc, char** argv) {
         {{}, {"listen6"}, 0, kFine, ""},
         {{}, {"listen46"}, 0, kFine, ""},
         {{"--for", "1"}, {"serve"}, 0, kFine, "failed"},
-        {{}, {"serve"}, 0, kFine, "failed", SIGINT},
-        {{}, {"serve"}, 2, "interrupted", "run without IPv4", SIGTERM},
+        {{}, {"serve"}, 0, kFine, "failed", {SIGINT}},
+        {{}, {"serve"}, 2, "interrupted", "run without IPv4", {SIGTERM}},
+        {{}, {"serve"}, 0, kFine, "failed", {SIGINT, "ready", true}},
+        {{"--for", "3"}, {"wait"}, 2, "could not check", "ready", {SIGINT, "rssixonly: ", false}},  // before the command starts
+        {{"--for", "3"}, {"wait"}, 2, "could not check", "ready", {SIGINT, "rssixonly: ", true}},
+        {{"--once"}, {"serve"}, 0, kFine, "", {SIGINT, "still running"}},  // after ten seconds
+        {{"--for", "1"}, {"stubborn"}, 0, kFine, "failed"},
         {{"--for", "3"}, {"hang6"}, 2, "had to be stopped only without IPv4", ""},
         {{}, {"addrconfig"}, 1, "only with another IPv4 address: 127.0.0.1:7008 (tcp)", "fails in the normal run"},
         {{}, {"own-address"}, 1, "IPv4 address of this machine needed", "Files that"},
@@ -274,9 +322,13 @@ int main(int argc, char** argv) {
         {{}, {"names"}, 2, "nothing to check", "only without IPv4"},
         {{}, {"nothing"}, 2, "neither TCP nor UDP", ""},
         {{}, {"fail6"}, 2, "only without IPv4", ""},
+        {{}, {"fresh"}, 2, "neither TCP nor UDP", "fails in the normal run"},
         {{}, {"exit", "3"}, 2, "already fails in the normal run (exit 3)", ""},
         {{}, {"exit", "127"}, 2, "nothing to check", "could not be started"},
-        {{"--", "/no/such/command"}, {}, 2, "could not be started", ""},
+        {{"--", "/no/such/command"}, {}, 2, "could not be started", "(exit 126)"},
+        {{"--", "/etc"}, {}, 2, "cannot run /etc: Permission denied\nrssixonly: the command already fails in the normal run (exit 126)", ""},
+        {{"--", "sh", "-c", "test ! -e /etc/nsswitch.conf || grep '^hosts: files dns$' /etc/nsswitch.conf"}, {}, 2, "neither TCP nor UDP", "fails in the normal run"},
+        {{}, {"nothing"}, 2, "sudo -E env \"PATH=$PATH\" ", "the sandbox ended early", {.confined = true}},
         {{}, {"kill-group"}, 2, "already fails in the normal run (exit 143)", ""},
         {{}, {"leave"}, 2, "nothing to check", ""},
         {{}, {"local", echoOnly}, 2, "already fails in the normal run", "service answered"},
@@ -287,7 +339,7 @@ int main(int argc, char** argv) {
         {{"--no-loopback4"}, {"loopback-client"}, 1, "127.0.0.1 needed: 127.0.0.1:7007", "fails in the normal run"},
         {{"--no-loopback4"}, {"loopback-both"}, 0, kFine, "fails in the normal run"},
         {{"--no-loopback4"}, {"loopback-missing"}, 0, kFine, ""},
-        {{"--no-loopback4", "--for", "4"}, {"serve-all"}, 1, "127.0.0.1 needed: 127.0.0.1:7008", kFine},
+        {{"--no-loopback4", "--for", "4"}, {"serve-all"}, 1, "127.0.0.1 needed: 127.0.0.1:7008", "leads nowhere"},
         {{"--no-loopback4"}, {"fail6"}, 2, "only without IPv4", ""},
         {{}, {"loopback-both"}, 2, "only talked to this machine itself", ""},
         {{"--host-port", "1"}, {"nothing"}, 2, "nothing on this machine listens", "normal run"},
@@ -307,6 +359,7 @@ int main(int argc, char** argv) {
     if (real) {
         // The relay reaches these over the machine's own network.
         cases.push_back({{}, {"any", "real.test"}, 0, kFine, "note:"});
+        cases.push_back({{}, {"any", "inside"}, 0, kFine, "fails in the normal run"});  // needs the search domain
         cases.push_back({{"--connect-to", "real.test=[2001:db8:5::17]:7007"}, {"any", "real.test"}, 0, kFine, "note:"});
         cases.push_back({{"--connect-to", "real.test=[2001:db8:5::17]:7006"}, {"any", "real.test"}, 0, "the relay could not reach it", ""});
         cases.push_back({{}, {"ask4", "real.test"}, 1, "never looked up: real.test:7007", "fails in the normal run"});
@@ -317,6 +370,7 @@ int main(int argc, char** argv) {
         cases.push_back({{}, {"low-port"}, 0, kFine, "fails in the normal run"});
         cases.push_back({{}, {"bind", "198.51.100.17"}, 1, "used directly: 198.51.100.17 (tcp)", ""});
         cases.push_back({{}, {"bind", "203.0.113.9"}, 2, "This machine has no such address", "used directly"});
+        cases.push_back({{}, {"ask4", "listed.test"}, 1, "comes from /etc/hosts (listed.test)", ""});
         cases.push_back({{}, {"own-name"}, 2, "nothing to check", "only without IPv4"});
         cases.push_back({{}, {"any", "silent.test"}, 0, "used the IPv4 address", "fails in the normal run"});
     }
@@ -325,6 +379,12 @@ int main(int argc, char** argv) {
         cases.push_back({{}, {"ping"}, 1, "used directly: 8.8.8.8\n", "fails in the normal run"});
     }
     if (geteuid() == 0 && getenv("SUDO_UID") && std::atoi(getenv("SUDO_UID"))) cases.push_back({{}, {"caller"}, 2, "neither TCP nor UDP", "fails in the normal run"});
+    const char *sudoUid = getenv("SUDO_UID"), *sudoGid = getenv("SUDO_GID");
+    cases.push_back({{}, {"ids", sudoUid ? sudoUid : std::to_string(getuid()), sudoGid ? sudoGid : std::to_string(getgid())}, 2, "neither TCP nor UDP", "fails in the normal run"});
+    // From Linux 6.9 on, a thread can be asked for its sockets after the first one has ended.
+    int self = int(syscall(SYS_pidfd_open, gettid(), O_EXCL));
+    close(self);
+    cases.push_back({{}, {"first-thread-gone", "dual.test"}, self < 0 ? 2 : 1, self < 0 ? "could not be inspected" : "never looked up: dual.test:7007", self < 0 ? "" : "could not be inspected"});
     // Some kernels do not run 32-bit programs.
     int st32 = std::system(("'" + probe + "' call32").c_str());
     if (WIFEXITED(st32) && WEXITSTATUS(st32) == 0) cases.push_back({{}, {"call32"}, 2, "A 32-bit program used the network", "fails in the normal run"});
@@ -335,11 +395,12 @@ int main(int argc, char** argv) {
         a.insert(a.end(), c.options.begin(), c.options.end());
         a.insert(a.end(), {"--", probe});
         a.insert(a.end(), c.command.begin(), c.command.end());
-        auto r = run(a, c.sig);
+        auto r = run(a, c.how);
         bool ok = r.code == c.code && r.out.find(c.has) != std::string::npos && (c.hasNot.empty() || r.out.find(c.hasNot) == std::string::npos);
         std::string label;
         for (auto& s : c.options) label += s + " ";
         for (auto& s : c.command) label += s + " ";
+        if (c.how.sig) label += std::string(c.how.terminal ? "(terminal, " : "(") + c.how.cue + ")";
         std::printf("%s %s\n", ok ? "ok  " : "FAIL", label.c_str());
         if (!ok) std::printf("  expected %d \"%s\", got %d:\n%s\n", c.code, c.has.c_str(), r.code, r.out.c_str()), ++bad;
         std::fflush(stdout);
@@ -362,7 +423,7 @@ int main(int argc, char** argv) {
         };
         std::ofstream(report) << std::string(5000, 'x');
         std::ofstream(page) << "before\n";
-        auto r = run({tool, "--dns", dns, "--connect-to", "dual.test=" + echo, "--json", report, "--", probe, "ask4", "dual.test"}, 0, page.c_str());
+        auto r = run({tool, "--dns", dns, "--connect-to", "dual.test=" + echo, "--json", report, "--", probe, "ask4", "dual.test"}, {.summary = page.c_str()});
         struct stat st{};
         stat(report.c_str(), &st);
         const char* user = getenv("SUDO_UID");
@@ -370,12 +431,34 @@ int main(int argc, char** argv) {
         check("the report in a file", r.code == 1 && json.starts_with("{\n  \"version\"") && json.ends_with("}\n") && st.st_uid == (user ? uid_t(std::atoi(user)) : geteuid()), json);
         check("the summary of a workflow", text(page).starts_with("before\n### rsSixOnly: 1 IPv4 dependency\n") && r.out.find("::warning title=IPv6 address never looked up::dual.test:7007 - probe") != std::string::npos, r.out + text(page));
         if (real) {
-            r = run({tool, "--connect-to", "dual.test=" + echo, "--", probe, "any", "dual.test"}, 0);
+            r = run({tool, "--connect-to", "dual.test=" + echo, "--", probe, "any", "dual.test"});
             check("the name server of the system", r.code == 0 && r.out.find("fails in the normal run") == std::string::npos, r.out);
         }
         unlink(report.c_str()), unlink(page.c_str()), rmdir(dir);
     }
+    {
+        auto r = run({tool, "--dns", dns, "--connect-to", "dual.test=" + echo, "--", probe, "idle", "dual.test"});
+        check("a quiet connection costs nothing", r.code == 0 && r.cpu < 3, r.out + std::to_string(r.cpu) + " seconds");
+        r = run({tool, "--", probe, "serve"}, {.files = 6});
+        check("too few descriptors", r.code == 2 && r.out.find("could not check: pipe: Too many open files") != std::string::npos, r.out);
+    }
     check("nothing left in /tmp", leftBehind() == before, "");
+    {
+        // The helper notices that rsSixOnly is gone, and ends what the command started.
+        run({tool, "--", probe, "serve"}, {SIGKILL});
+        auto serving = [&] {
+            for (auto& e : std::filesystem::directory_iterator("/proc")) {
+                std::ifstream f(e.path() / "cmdline");
+                if (std::string line; std::getline(f, line) && line == probe + std::string("\0serve\0", 7)) return true;
+            }
+            return false;
+        };
+        for (int i = 0; i < 100 && serving(); ++i) usleep(50000);
+        check("nothing goes on running after SIGKILL", !serving(), "");
+        auto after = leftBehind();
+        for (auto& name : before) after.erase(name);
+        if (after.size() == 1) std::filesystem::remove_all("/tmp/" + *after.begin());  // known: these files stay
+    }
     if (real) unlink(resolv.c_str()), unlink(hosts.c_str()), rmdir(hosts.substr(0, hosts.rfind('/')).c_str());
     std::printf("%zu cases, %d failed\n", cases.size() + more, bad);
     std::fflush(stdout);

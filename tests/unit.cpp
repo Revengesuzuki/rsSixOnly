@@ -525,6 +525,34 @@ int main() {
         CHECK(why(none).find("could not be started") != std::string::npos);
     }
     {
+        // what --ignore hides may be the reason for a failure
+        auto fine = run({{Act::Connect, T, v4, p}}, true, false), fails = fine;
+        fails.exitCode = 1;
+        auto c = ctx;
+        c.ignore = {":443"};
+        CHECK(judge(&fine, fails, c).unchecked[0].find("except perhaps what --ignore hides") != std::string::npos);
+        c.ignore = {":444"};
+        fine.events.clear(), fails.events.clear();
+        CHECK(judge(&fine, fails, c).unchecked[0].find("--ignore") == std::string::npos);
+        // a database that runs on the machine
+        const Event db{Act::Connect, T, at("127.0.0.1", 5432), p};
+        auto alone = run({db}, false, false);
+        auto hint = [&](const Context& c) {
+            auto n = judge(&alone, alone, c).notes;
+            return std::ranges::count_if(n, [](auto& s) { return s.find("--host-port 5432") != std::string::npos; });
+        };
+        CHECK(hint(ctx) == 0);
+        alone.exitCode = 1;
+        CHECK(hint(ctx) == 1);
+        alone.stopped = true;
+        CHECK(hint(ctx) == 0);
+        alone.stopped = false;
+        c.hostPorts = {5432};
+        CHECK(hint(c) == 0);
+        alone.events[{Act::Listen, T, at("127.0.0.1", 5432), p}] = 1;
+        CHECK(hint(ctx) == 0);
+    }
+    {
         // --no-loopback4: UDP, programs with a port on both, and what is ignored
         Context c;
         c.loopback4 = false;
