@@ -23,9 +23,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 - **The command has a process group of its own unless it runs on a terminal.** Some commands end with `kill 0`, which used to take the report with it.
 - **The terminal shows five findings of one kind for each program.** The JSON report has all of them.
 - **A port counts as open over IPv6 only if it stays open.** Some servers open it for a moment to see whether it is free, and then serve IPv4 alone. The kernel's list of sockets is read ten times a second.
-- **The run has two name servers, one for each protocol.** The IPv6 one comes first. A program that asks only the other one depends on IPv4.
+- **The normal run has two name servers, one for each protocol.** The IPv6 one comes first. A program that asks only the other one depends on IPv4. The run without IPv4 has the IPv6 one alone, as an IPv6-only network does. With `--once` there is no normal run, so both are there.
 - **The private link uses 2001:db8 addresses.** With fd00 addresses the C library sorted IPv4 first, so the normal run used IPv4 where a real network with both would use IPv6.
-- **The resolvers of the machine are asked in turn.** The next one gets the question after a second of silence, or at once after SERVFAIL, NOTIMP or REFUSED. The one that answered last is asked first.
+- **The resolvers of the machine are asked in turn.** The next one gets the question after a second of silence, or at once after SERVFAIL, NOTIMP, REFUSED or an empty answer from a server that does not look names up for others. Over TCP it is the same. The one that answered last is asked first.
 - **127.0.1.1 stays the address of the machine's own name** if `/etc/hosts` says so. Debian and Ubuntu do.
 - **Ping and other raw packets count only when the command fails without them**, like multicast.
 - **TCP to 255.255.255.255 is a finding.** `inet_addr` returns that address when it is given an IPv6 one.
@@ -460,6 +460,27 @@ The goal: no false alarm, no miss, and "could not check" only where it is right.
 | r17 | silent, good, with `options use-vc` | none |
 | r18 | good, on a link-local address (`fe80::53%eth0`) | n16, n18, n19 |
 | r19 | silent, good, both on IPv4 addresses | none, n19 sometimes |
+
+#### Tenth round: the result
+
+The first run does not count. The bridge of the lab changed its hardware address whenever a machine came or went, and a few packets in a hundred were lost. With that repaired, the right answers were measured again, still in plain namespaces, and rsSixOnly ran again. By then it had seen the commands once. The new right answers differ from the table above in 12 combinations, all of them about whether a command works there at all: n06 and n07 work on r07, n19 works on r01, r03, r15 and r19, n15 works sometimes on r08, r11, r13 and r16 and always on r02, and n04 works sometimes on r11. That leaves 63 combinations that fail and 6 that vary. The SHA-256 is now `f4095247d58e13fab7d45529f048e7b1dd0126ec1d56874f7e25509d9cf3f51f`.
+
+| | 0.4.9 | with the fixes below |
+|---|---|---|
+| Right | 374 | 420 |
+| False alarm | 18 | 0 |
+| Miss | 0 | 0 |
+| No answer although the command works there | 28 | 0 |
+
+0.4.9 did what it was changed for. Over UDP, a name server that is silent, refuses, says SERVFAIL, has a closed port or does not exist cost no answer to 20 of the 21 commands. The rest led to five fixes:
+
+- **One name server without IPv4.** All 18 false alarms are n21, also on the machine with one good name server. The run without IPv4 had a second name server with an IPv4 address, which nothing could reach, and the library of n21 gave up because of it. An IPv6-only network has no such server, so the run without IPv4 no longer has one either. That a program asks nobody else shows in the normal run now. With slow servers the useless second one also cost so much time that n01, n12 and n18 failed.
+- **Link-local name servers.** `nameserver fe80::1%eth0` in `/etc/resolv.conf` was skipped, and no command got an answer on such a machine (r18). Routers announce their own name server that way.
+- **Empty answers.** Systems go on to the next name server after an empty answer from one that does not look names up for others. The relay passed it on (r11).
+- **Refusals over TCP.** The next name server was asked only if the question came over UDP (r16).
+- **Silence over TCP** costs one second instead of four, as over UDP.
+
+The fixes were made after looking at the wrong answers, so the second column shows that they work and is no new measurement. Each of the first four has a test that fails with 0.4.9.
 
 #### Small changes to the code, to see whether a test notices
 
