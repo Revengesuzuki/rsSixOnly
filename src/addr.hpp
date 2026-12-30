@@ -18,6 +18,7 @@ struct Addr {
     bool v6 = false;
     std::array<uint8_t, 16> ip{};
     uint16_t port = 0;
+    uint32_t zone = 0;  // the interface of a link-local address, set by parse only
 
     static std::optional<Addr> from(const sockaddr_storage& ss, size_t len);
     static std::optional<Addr> parse(const std::string& text, uint16_t port = 0);

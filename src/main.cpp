@@ -117,13 +117,12 @@ public:
         if (!mkdtemp(t)) failErrno("creating a temporary directory");
         dir_ = t;
         chmod(t, 0755);
-        std::ofstream r(resolv());
-        // The IPv4 one never answers without IPv4. A program that asks nobody
-        // else depends on it.
+        std::ofstream r(resolv(true)), six(resolv(false));
         r << "nameserver " << kGate6 << "\nnameserver " << kGate4 << "\n";
+        six << "nameserver " << kGate6 << "\n";
         std::ifstream f("/etc/resolv.conf");
         for (std::string line; std::getline(f, line);)
-            if (line.starts_with("search") || line.starts_with("domain") || line.starts_with("options")) r << line << "\n";
+            if (line.starts_with("search") || line.starts_with("domain") || line.starts_with("options")) r << line << "\n", six << line << "\n";
         std::ifstream n("/etc/nsswitch.conf");
         if (n) {
             haveNss_ = true;
@@ -158,11 +157,14 @@ public:
     }
     ~Files() {
         unlink((dir_ + "/hosts").c_str());
-        unlink(resolv().c_str());
+        unlink(resolv(true).c_str());
+        unlink(resolv(false).c_str());
         unlink((dir_ + "/nsswitch.conf").c_str());
         rmdir(dir_.c_str());
     }
-    std::string resolv() const { return dir_ + "/resolv.conf"; }
+    // With both name servers, or with the IPv6 one alone, as an IPv6-only network
+    // has it. Some programs give up when one of the servers cannot be reached.
+    std::string resolv(bool both) const { return dir_ + (both ? "/resolv.conf" : "/resolv6.conf"); }
     std::string nss() const { return haveNss_ ? dir_ + "/nsswitch.conf" : ""; }
 
 private:
@@ -272,7 +274,9 @@ int real(int argc, char** argv, Output& out) {
     signal(SIGPIPE, SIG_IGN);
 
     Files files;
-    o.sandbox.resolvConf = files.resolv();
+    // With --once the IPv4 one is there without IPv4 too, or nothing would show
+    // that a program asks nobody else.
+    o.sandbox.resolvConf = files.resolv(true);
     o.sandbox.nsswitch = files.nss();
     auto run = [&] {
         Run r = runCommand(o);
@@ -290,6 +294,7 @@ int real(int argc, char** argv, Output& out) {
     }
     std::cerr << "rssixonly: run without IPv4\n";
     o.sandbox.ipv4 = false;
+    if (!once) o.sandbox.resolvConf = files.resolv(false);
     o.sandbox.hosts = files.hosts(false, loopback4);
     o.sandbox.loopback4 = loopback4;
     Run six = run();

@@ -2,6 +2,7 @@
 #include "addr.hpp"
 
 #include <arpa/inet.h>
+#include <net/if.h>
 #include <netinet/in.h>
 
 #include <cstring>
@@ -35,8 +36,11 @@ std::optional<Addr> Addr::parse(const std::string& text, uint16_t port) {
     a.port = port;
     if (inet_pton(AF_INET, text.c_str(), a.ip.data()) == 1) return a;
     a.v6 = true;
-    if (inet_pton(AF_INET6, text.c_str(), a.ip.data()) == 1) return a;
-    return std::nullopt;
+    auto percent = text.find('%');
+    if (inet_pton(AF_INET6, text.substr(0, percent).c_str(), a.ip.data()) != 1) return std::nullopt;
+    // fe80::1%eth0, as routers announce their name server
+    if (percent != std::string::npos && !(a.zone = if_nametoindex(text.c_str() + percent + 1))) return std::nullopt;
+    return a;
 }
 
 socklen_t Addr::to(sockaddr_storage& ss) const {
@@ -46,6 +50,7 @@ socklen_t Addr::to(sockaddr_storage& ss) const {
         s.sin6_family = AF_INET6;
         s.sin6_port = htons(port);
         std::memcpy(&s.sin6_addr, ip.data(), 16);
+        s.sin6_scope_id = zone;
         return sizeof s;
     }
     auto& s = reinterpret_cast<sockaddr_in&>(ss);

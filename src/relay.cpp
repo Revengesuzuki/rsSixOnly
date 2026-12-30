@@ -50,7 +50,7 @@ namespace {
 
 constexpr size_t kMaxBuffer = 256 * 1024;
 constexpr size_t kMaxDestinations = 1024;
-constexpr std::chrono::seconds kPatience{4};
+constexpr std::chrono::seconds kPatience{4}, kDnsPatience{1};
 
 Fd dial(const Addr& to, int type) {
     Fd fd(socket(to.v6 ? AF_INET6 : AF_INET, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
@@ -85,6 +85,9 @@ struct Relay::Pipe {
     std::chrono::steady_clock::time_point since;
     bool refused6 = false;
     std::string tap;                // DNS over TCP answers
+    std::string asked;              // and the questions, until one of the answers helps
+    bool ownDns = false, helped = false;
+    bool elsewhere() const { return ownDns && !helped && !next.empty(); }
 };
 
 Relay::Relay(Loop& loop, Sandbox& box, const RunOptions& o, Run& run) : loop_(loop), box_(box), o_(o), run_(run) {
@@ -157,7 +160,7 @@ bool Relay::askNext(const std::shared_ptr<Question>& q) {
             uint8_t r[65535];
             ssize_t n = recv(fd, r, sizeof r, 0);
             if (n > 0) learn({r, size_t(n)});
-            if (n >= 12 && !dns::unhelpful(r[3] & 15)) {
+            if (n > 0 && !dns::unhelpful({r, size_t(n)})) {
                 dns::preferred = which;
                 sendto(q->back, r, size_t(n), 0, reinterpret_cast<sockaddr*>(&q->peer), q->peerLen);
                 return forget(q);
@@ -251,6 +254,7 @@ void Relay::accept(int listener, const Addr& to) {
         p->fd[0] = std::move(c);
         p->to = to;
         p->next = targets(to, p->name);
+        p->ownDns = to.port == 53 && to.scope() == Scope::Inside;
         pipes_.insert(p);
         loop_.watch(p->fd[0].get(), 0, [this, w = std::weak_ptr(p)](uint32_t e) {
             auto p = w.lock();
@@ -305,7 +309,7 @@ void Relay::tick() {
     auto now = std::chrono::steady_clock::now();
     std::vector<std::shared_ptr<Pipe>> silent;
     for (auto& p : pipes_)
-        if (!p->connected && !p->next.empty() && now - p->since > kPatience) silent.push_back(p);
+        if (!p->connected && !p->next.empty() && now - p->since > (p->ownDns ? kDnsPatience : kPatience)) silent.push_back(p);
     for (auto& p : silent) dialNext(p);
     // A resolver that says nothing must not keep the others from being asked. Systems
     // move on after five seconds, or after one if they are told to.
@@ -313,6 +317,17 @@ void Relay::tick() {
         if (now - q->came > std::chrono::seconds(15)) forget(q);
         else if (now - q->asked >= std::chrono::seconds(1)) askNext(q);
     }
+}
+
+// A resolver that is asked over TCP and does not help. The next one gets the
+// same questions.
+void Relay::askElsewhere(const std::shared_ptr<Pipe>& p) {
+    p->buf[0] = p->asked;
+    p->buf[1].clear();
+    p->tap.clear();
+    p->connected = p->eof[1] = p->shut[1] = false;
+    loop_.change(p->fd[0].get(), 0);
+    dialNext(p);
 }
 
 void Relay::pump(const std::shared_ptr<Pipe>& p) {
@@ -323,6 +338,7 @@ void Relay::pump(const std::shared_ptr<Pipe>& p) {
             ssize_t n = recv(p->fd[i].get(), b, sizeof b, 0);
             if (n > 0) {
                 p->buf[i].append(b, size_t(n));
+                if (i == 0 && p->elsewhere()) p->asked.append(b, size_t(n));
                 if (i == 1 && p->to.port == 53) {
                     p->tap.append(b, size_t(n));
                     // One piece can hold several answers.
@@ -331,9 +347,13 @@ void Relay::pump(const std::shared_ptr<Pipe>& p) {
                         size_t want = size_t(t[0] << 8 | t[1]) + 2;
                         if (p->tap.size() < want) break;
                         learn({t + 2, want - 2});
+                        if (p->elsewhere() && dns::unhelpful({t + 2, want - 2})) return askElsewhere(p);
+                        p->helped = true;
                         p->tap.erase(0, want);
                     }
                 }
+            } else if (i == 1 && p->elsewhere() && (n == 0 || (errno != EAGAIN && errno != EINTR))) {
+                return askElsewhere(p);
             } else if (n == 0) {
                 p->eof[i] = true;
             } else if (errno == EAGAIN || errno == EINTR) {
@@ -343,6 +363,7 @@ void Relay::pump(const std::shared_ptr<Pipe>& p) {
             }
         }
         int o = 1 - i;
+        if (i == 1 && p->elsewhere()) break;  // half an answer
         while (!p->buf[i].empty()) {
             ssize_t n = send(p->fd[o].get(), p->buf[i].data(), p->buf[i].size(), MSG_NOSIGNAL);
             if (n > 0) p->buf[i].erase(0, size_t(n));
@@ -363,7 +384,7 @@ void Relay::refresh(const std::shared_ptr<Pipe>& p) {
     for (int i = 0; i < 2; ++i) {
         uint32_t e = 0;
         if (!p->eof[i] && p->buf[i].size() < kMaxBuffer) e |= EPOLLIN;
-        if (!p->buf[1 - i].empty()) e |= EPOLLOUT;
+        if (!p->buf[1 - i].empty() && !(i == 0 && p->elsewhere())) e |= EPOLLOUT;
         loop_.change(p->fd[i].get(), e);
     }
 }

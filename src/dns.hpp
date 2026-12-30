@@ -35,7 +35,9 @@ std::optional<std::vector<Addr>> ask(const std::vector<Addr>& resolvers, const s
 // The resolver that answered last is asked first, so a silent one costs time only once.
 inline size_t preferred = 0;
 
-// SERVFAIL, NOTIMP and REFUSED say nothing about the name. Systems ask the next resolver then.
-constexpr bool unhelpful(int rcode) { return rcode == 2 || rcode == 4 || rcode == 5; }
+// Whether systems ask the next resolver after this answer: SERVFAIL, NOTIMP and
+// REFUSED say nothing about the name, and neither does an empty answer from a
+// server that does not look names up for others.
+bool unhelpful(std::span<const uint8_t> packet);
 
 }  // namespace six::dns

@@ -49,6 +49,7 @@ private:
     void accept(int listener, const Addr& to);
     std::vector<Addr> targets(const Addr& to, std::string& name);
     void dialNext(const std::shared_ptr<Pipe>& p);
+    void askElsewhere(const std::shared_ptr<Pipe>& p);
     void refresh(const std::shared_ptr<Pipe>& p);
     void pump(const std::shared_ptr<Pipe>& p);
     void finish(const std::shared_ptr<Pipe>& p, bool reset);
