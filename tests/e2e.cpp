@@ -89,6 +89,22 @@ static void dnsServer(int fd) {
     }
 }
 
+// Refuses every question.
+static void refusesOverTcp(int fd) {
+    for (;;) {
+        int c = accept(fd, nullptr, nullptr);
+        uint8_t l[2], b[1500];
+        while (recv(c, l, 2, MSG_WAITALL) == 2) {
+            size_t n = std::min<size_t>(sizeof b, size_t(l[0] << 8 | l[1]));
+            if (recv(c, b, n, MSG_WAITALL) != ssize_t(n) || n < 12) break;
+            b[2] |= 0x80, b[3] = 0x85;
+            (void)!send(c, l, 2, MSG_NOSIGNAL);
+            (void)!send(c, b, n, MSG_NOSIGNAL);
+        }
+        close(c);
+    }
+}
+
 // Waits for two questions and sends both answers in one piece.
 static void dnsOverTcp(int fd) {
     for (;;) {
@@ -219,7 +235,8 @@ int main(int argc, char** argv) {
         six::nl::up("lo");
         std::ofstream("/proc/sys/net/ipv4/ping_group_range") << "0 2147483647";
         std::ofstream("/proc/sys/net/ipv4/ip_unprivileged_port_start") << "80";
-        for (auto ip : {"198.51.100.17", "198.51.100.18", "198.51.100.19", "2001:db8:5::17", "2001:db8:5::18", "2001:db8:5::19"}) six::nl::address("lo", *Addr::parse(ip), ip[0] == '2' ? 128 : 32);
+        for (auto ip : {"198.51.100.17", "198.51.100.18", "198.51.100.19", "198.51.100.20", "2001:db8:5::17", "2001:db8:5::18", "2001:db8:5::19"}) six::nl::address("lo", *Addr::parse(ip), ip[0] == '2' ? 128 : 32);
+        six::nl::address("lo", *Addr::parse("fe80::17"), 64);
         for (auto ip : {"198.51.100.17", "2001:db8:5::17"}) std::thread(echoServer, bound(SOCK_STREAM, port, ip)).detach();
     }
     std::string hosts, resolv;
@@ -237,15 +254,18 @@ int main(int argc, char** argv) {
         if (!realpath("/etc/resolv.conf", target) || mount(resolv.c_str(), target, nullptr, MS_BIND, nullptr)) std::perror("mounting /etc/resolv.conf");
         uint16_t p53 = 53;
         std::thread(dnsServer, bound(SOCK_DGRAM, p53, "198.51.100.17")).detach();
+        std::thread(dnsServer, bound(SOCK_DGRAM, p53, "fe80::17%lo")).detach();
+        std::thread(dnsOverTcp, bound(SOCK_STREAM, p53, "198.51.100.17")).detach();
+        std::thread(refusesOverTcp, bound(SOCK_STREAM, p53, "198.51.100.19")).detach();
         bound(SOCK_DGRAM, p53, "198.51.100.18");  // never answers
-        std::thread([fd = bound(SOCK_DGRAM, p53, "198.51.100.19")] {
+        for (auto ip : {"198.51.100.19", "198.51.100.20"}) std::thread([fd = bound(SOCK_DGRAM, p53, ip), refuses = ip[12] == '9'] {
             for (;;) {
                 uint8_t b[1500];
                 sockaddr_storage p;
                 socklen_t pl = sizeof p;
                 ssize_t n = recvfrom(fd, b, sizeof b, 0, reinterpret_cast<sockaddr*>(&p), &pl);
                 if (n < 12) continue;
-                b[2] |= 0x80, b[3] = 5;  // refuses
+                b[2] |= 0x80, b[3] = refuses ? 5 : 0, b[11] = 0;  // the other one has nothing to say
                 sendto(fd, b, size_t(n), 0, reinterpret_cast<sockaddr*>(&p), pl);
             }
         }).detach();
@@ -280,6 +300,7 @@ int main(int argc, char** argv) {
         {{}, {"use4", "dual.test"}, 1, "known but not tried: dual.test:7007", "fails in the normal run"},
         {{}, {"any", "four.test"}, 1, "no IPv6 address: four.test:7007", ""},
         {{}, {"tcp-dns", "dual.test"}, 0, kFine, "fails in the normal run"},
+        {{}, {"strict-dns", "dual.test"}, 0, kFine, "fails in the normal run"},
         {{}, {"any", "broken.test"}, 1, "no usable answer about an AAAA record", "has no AAAA"},
         {{}, {"ask4", "long.test"}, 1, "never looked up: long.test:7007", "has no AAAA"},
         {{}, {"many", "dual.test"}, 0, kFine, "fails in the normal run"},
@@ -322,6 +343,7 @@ int main(int argc, char** argv) {
         {{}, {"search", "4"}, 2, "with IPv4 broadcast only, port 7008", "dependency"},
         {{}, {"search", "6"}, 2, "only searched the local network", "opened no connection"},
         {{}, {"dns4"}, 1, "Name server asked over IPv4 only", "fails in the normal run"},
+        {{"--once"}, {"dns4"}, 1, "Name server asked over IPv4 only", ""},
         {{}, {"listen6"}, 0, kFine, ""},
         {{}, {"listen46"}, 0, kFine, ""},
         {{"--for", "1"}, {"serve"}, 0, kFine, "failed"},
@@ -455,6 +477,14 @@ int main(int argc, char** argv) {
             check("three name servers: one is silent, one refuses and one answers", r.code == 0 && r.out.find("fails in the normal run") == std::string::npos, r.out);
             r = run({tool, "--connect-to", "dual.test=" + echo, "--", probe, "ask4", "dual.test"});
             check("the same, for the check of a name", r.code == 1 && r.out.find("The name does have an AAAA record") != std::string::npos, r.out);
+            for (auto [servers, mode] : {std::pair{"198.51.100.20 198.51.100.17", "any"}, {"fe80::17%lo", "any"}, {"198.51.100.19 198.51.100.17", "tcp-dns"}, {"198.51.100.18 198.51.100.17", "tcp-dns"}}) {
+                std::ofstream f(resolv);
+                std::istringstream all(servers);
+                for (std::string ip; all >> ip;) f << "nameserver " << ip << "\n";
+                f.close();
+                r = run({tool, "--connect-to", "dual.test=" + echo, "--", probe, mode, "dual.test"});
+                check((std::string("name servers ") + servers + ", " + mode).c_str(), r.code == 0 && r.out.find("fails in the normal run") == std::string::npos, r.out);
+            }
         }
         if (real) {
             // On many systems the machine's own name does not lead to a 127 address.

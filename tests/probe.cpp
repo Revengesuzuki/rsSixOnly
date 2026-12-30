@@ -239,6 +239,17 @@ int main(int argc, char** argv) {
         setenv("RES_OPTIONS", "use-vc", 1);
         return client(a.c_str(), AF_UNSPEC, 0, SOCK_STREAM);
     }
+    if (m == "strict-dns") {  // gives up if one of the name servers cannot be reached
+        std::ifstream f("/etc/resolv.conf");
+        for (std::string key, ip; f >> key >> ip;) {
+            addrinfo h{}, *r = nullptr;
+            h.ai_flags = AI_NUMERICHOST;
+            h.ai_socktype = SOCK_DGRAM;
+            if (key != "nameserver" || getaddrinfo(ip.c_str(), "53", &h, &r)) continue;
+            if (connect(socket(r->ai_family, SOCK_DGRAM, 0), r->ai_addr, r->ai_addrlen)) return 5;
+        }
+        return client(a.c_str(), AF_UNSPEC, 0, SOCK_STREAM);
+    }
     if (m == "many") return many(a.c_str(), 200);
     if (m == "bulk") return bulk(a.c_str());
     if (m == "own-dns") return ownDns(a, argc > 3);
