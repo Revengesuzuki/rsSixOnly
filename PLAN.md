@@ -425,6 +425,42 @@ The 65 commands were run again with the released file of 0.4.7. The answers were
 
 On 27 December they ran once more, on a machine set up from scratch, with 0.4.7, 0.4.8 and 0.4.9. All three gave the same answers: 63 right, s16 missed, c10 without an answer. Between 0.4.7 and 0.4.8 the report changed for one command. c13 is a scanner with threads, and 0.4.8 listed one of its connections under a process number, because it can look at a program whose first thread has ended but could not read its name. 0.4.9 reads the name.
 
+#### Tenth round: name servers that are silent, refuse or are slow, the rules and the right answers, written before the measurement
+
+0.4.9 changed how the resolvers of the machine are asked. The test for it uses a program written for that purpose. This round uses real ones: 21 commands, each on 20 machines that differ in `/etc/resolv.conf` only.
+
+- The commands use 15 implementations of a DNS client: the C library of most distributions, a small one for static programs, those of Go, Node.js, Python, Perl, Ruby and Erlang, and seven tools and libraries for asynchronous lookups. Each command looks up one name and connects to its port 80. n02, n03, n07 and n14 know IPv4 only. They were picked by hand, and some have been used in earlier rounds.
+- The right answers come from plain network namespaces, one with IPv4 and IPv6 and one with IPv6 and 127.0.0.1. Every command ran twice in both on each of the 20 machines. Three commands were corrected before that, because they read their own output wrongly.
+- With a name server that answers, the 17 other commands work without IPv4 and these four do not. That is the right answer on all machines. What a sick name server does to a program is no IPv4 dependency.
+- If a command does not work with both protocols on a machine, "could not check" is right as well. That is so for 66 of the 420 combinations. Six more worked once and failed once, because the program picks a name server at random or waits just long enough. For them both answers are right too.
+- rsSixOnly runs on the machine with both protocols, on Linux 6.18. The program is version 0.4.9. The first answer counts. Before this was written it had seen one command on the machine with one good name server, to try the setup.
+- The SHA-256 of commands, machines and answers, one file after the other, is `077fb2bcfc29441a78862a521f02f9111e735fd57b13811f54cc970ddf4119ec`.
+
+The goal: no false alarm, no miss, and "could not check" only where it is right.
+
+| Machine | Name servers, in this order | Commands that fail there with both protocols |
+|---|---|---|
+| r00 | one that answers | none |
+| r01 | silent, good | none, n19 sometimes |
+| r02 | refuses, good | n06, n07, n11, n13, n14, n17, n20, n15 sometimes |
+| r03 | SERVFAIL, good | the same, and n19 sometimes |
+| r04 | answers after 3 seconds, good | none |
+| r05 | answers after 3 seconds | n09, n19 |
+| r06 | answers after 7 seconds, good | none |
+| r07 | answers after 7 seconds | n04 to n07, n09, n13 to n16, n19, n20 |
+| r08 | silent, SERVFAIL, good | n06, n07, n11, n13, n14, n17, n20 |
+| r09 | closed port, good | none |
+| r10 | an address without a machine, good | none |
+| r11 | an empty answer, good | n06 to n11, n13 to n15, n17 to n20 |
+| r12 | answers the A question and is silent about AAAA, good | none |
+| r13 | answers the A question and says SERVFAIL about AAAA, good | n06, n11, n13, n17, n20 |
+| r14 | silent, good, with `options timeout:1 attempts:1` | none |
+| r15 | silent, good, with `options rotate` | none, n19 sometimes |
+| r16 | refuses, good, with `options use-vc` (DNS over TCP) | n01 to n03, n06, n07, n11 to n14, n17, n20 |
+| r17 | silent, good, with `options use-vc` | none |
+| r18 | good, on a link-local address (`fe80::53%eth0`) | n16, n18, n19 |
+| r19 | silent, good, both on IPv4 addresses | none, n19 sometimes |
+
 #### Small changes to the code, to see whether a test notices
 
 A script made one small change at a time: a comparison turned round, a number raised by one, a statement left out. The changed program then had to pass the tests.
