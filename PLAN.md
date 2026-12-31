@@ -541,11 +541,7 @@ The end-to-end tests ran with the release files on the same seven systems as for
 
 One test failed on Ubuntu by chance. It pressed Ctrl-C once more while the last message was being printed, and a terminal then drops what it has not shown yet. The test presses it at the start of each run only.
 
-0.4.10 is not released. The version waits on the branch `0.4.10`, because the CI has not run for it. What is left to do:
-
-1. Run the CI on the branch, if the run costs nothing.
-2. Merge the branch into `main` and build the two release files. The tests above ran with the files whose sums are in `release.sha256`, and a second build gave the same sums. If they come out the same again, the tests need no repeat.
-3. Tag that commit and publish the two files as a pre-release.
+The CI passed as well, with the steps that use the action on the internet.
 
 ### Tried for 0.4.9
 
@@ -695,7 +691,7 @@ The DNS parser took three million damaged packets with the address and undefined
 Next, in this order:
 
 1. Try the program on a machine with IPv6 internet access when one is at hand.
-2. Try the release download in the action. That is possible only when the repository is public.
+2. Try the release download in the action. That is possible since the repository is public.
 3. From 21 January on, audit and fix only.
 
 Known gaps:
@@ -724,7 +720,7 @@ Cloud images of the distributions work as well and bring their own kernel, compi
 4. Write their SHA-256 sums to `release.sha256` and commit it.
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 
-v0.1.0 to v0.4.9 were made this way from 25 to 27 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
+v0.1.0 to v0.4.10 were made this way from 25 to 31 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
 
 ## Schedule
 
