@@ -91,6 +91,26 @@ rssixonly --host-port 5432 -- ./run-tests.sh
 
 `rssixonly --help` lists the other options.
 
+## Networks with NAT64
+
+Many IPv6-only networks, those of mobile operators among them, still lead to servers that have only IPv4. Their name server makes up an IPv6 address for such a name (DNS64), and a gateway passes the connection on (NAT64). A server without IPv6 is no problem there, but an address written into the program still is. `--nat64` tells the two apart:
+
+```console
+$ rssixonly --nat64 -- ./fetch.sh
+...
+IPv4 address used directly: 8.8.8.8:443 (tcp)
+    curl
+    No DNS answer in this run contained this address.
+    With NAT64: a dependency there too.
+Destination has no IPv6 address: old.example.com:443 (tcp)
+    curl
+    The name resolves to 198.51.100.8 and has no AAAA record.
+    With NAT64: no dependency there. The program used 64:ff9b::c633:6408, an address of the gateway.
+rssixonly: 2 IPv4 dependencies, 1 with NAT64
+```
+
+If the runs so far found something or gave no clear answer, the command runs once more, on a network of this kind. rsSixOnly builds the network itself, so you need neither a gateway nor IPv6 of your own. If this is the only kind of network you care about, use `--nat64-only`. The second run then takes place there, and the exit code speaks about it alone.
+
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
 ## Exit codes
@@ -118,6 +138,8 @@ rssixonly --host-port 5432 -- ./run-tests.sh
 
 A program that tries IPv6 and also IPv4 is not reported, and neither is anything on 127.0.0.1, with the exceptions in the table. A finding is a dependency, which is not always a mistake: some libraries document IPv4 as their default. `--ignore NAME` hides a destination and `--ignore :PORT` a port.
 
+With `--nat64`, the exit code still counts every finding, and each finding in the JSON report has a field `nat64`: `true` if it is a dependency on such a network too, `false` if not, and `null` if that run did not show it.
+
 `--json FILE` also writes the result to a file, with all findings. An older report is replaced. Any other file that is not empty stays as it is. The terminal shows the first five of one kind for each program.
 
 ## In a workflow
@@ -125,7 +147,7 @@ A program that tries IPv6 and also IPv4 is not reported, and neither is anything
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
 ```yaml
-- uses: Revengesuzuki/rsSixOnly@v0.4.11
+- uses: Revengesuzuki/rsSixOnly@v1.0.0
   with:
     run: ./run-client.sh
     options: --ignore github.com
@@ -138,6 +160,8 @@ The permission `contents: read` is enough. The action downloads the program of i
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/measured-light.webp"><img align="right" width="110" src="docs/images/art/measured-dark.webp" alt=""></picture>
 
 The last broad measurement used 65 commands: servers, clients and libraries from Debian 13, picked by a sorted list. The right answers came from plain network namespaces and were written down before rsSixOnly saw the commands. It got 63 right and raised no false alarm. It missed one dependency, a UDP port whose number changes, and gave no answer for one command that never stops trying again. The code of version 0.4.11 gave the same 65 answers, measured before its last safety fixes. [PLAN.md](PLAN.md) has the rules and the earlier rounds.
+
+`--nat64` was measured with 134 client commands from many languages. The right answers came from a real gateway and a real DNS64 name server and were written down first. 12 of the commands reached no server in this setup, not even with IPv4. The other 122 made 170 runs, some of them with other kinds of address. `--nat64` got 168 right and gave no answer for two, and `--nat64-only` got all 170 right.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
@@ -158,6 +182,7 @@ Under sudo it runs `/usr/bin/id` and `/usr/bin/getent` to find out who you are. 
 - A port whose number is different in each run is not counted, because test servers and UDP clients have such ports too. A service that tells others its number through a directory is missed this way.
 - UDP packets are recorded but not passed on, so HTTP/3 and similar protocols get no answer. The dependency is still found.
 - Ping and other packets without TCP or UDP count only when the command fails without IPv4. The private network answers a ping itself, whether the destination exists or not.
+- The network of `--nat64` uses the prefix `64:ff9b::/96`, which RFC 6052 sets aside for this. Operators can choose another one. A phone, or a computer with 464XLAT, also gets an IPv4 address of its own there. This network does not have that.
 - `io_uring` is reported to the command as unavailable. 32-bit programs are noticed but not checked.
 - Names come from `/etc/hosts` and DNS. mDNS and other name services are off.
 - If files from the first run stop the second, let the command clean up after itself.

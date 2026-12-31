@@ -36,6 +36,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 - **A search that nobody answers is no clear answer**, not even over IPv6. The interesting part, the connection to what was found, never happens here.
 - **A link-local address is not enough next to 0.0.0.0.** Other networks reach such a server over IPv4 and not over IPv6, so it is a finding. A server that chose one IPv4 address of the machine, as servers for the local network do, gets a note instead.
 - **A command that only asks the name server gets "could not check".** The reason is below, under "Tried for 0.4.2".
+- **NAT64 is a run of its own, on request.** It answers another question than the run without IPv4, and most people need only one of the two. It is left out if the runs before found nothing, because what works without any IPv4 works with a gateway as well.
+- **A finding counts with NAT64 if the same place comes up again in that run**, whatever the kind. A program that uses only the first address fails for a name without an AAAA record in both networks, for two different reasons, and the report gives both.
+- **The gateway drops private addresses**, as RFC 6052 demands for its prefix. The blocks for examples pass, because the tests need them and no real network has them.
 - **No answer is an answer.** If nothing left the machine, or part of the run could not be watched, the exit code is 2.
 
 ## What gets reported
@@ -64,9 +67,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 31 December 2026, version 0.4.11
+## State on 31 December 2026, version 1.0.0
 
-Working: both runs, the relay for TCP and DNS, all ten findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 0.4.11" and on arm64, both on real machines of GitHub and in an emulator, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
+Working: all runs, the relay for TCP and DNS, all ten findings, `--nat64`, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 1.0.0" and on arm64, both on real machines of GitHub and in an emulator, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
 ### Not tried: a machine with IPv6 internet access
 
@@ -102,6 +105,7 @@ Both false alarms and misses were measured against a second answer that does not
 | 0.4.5 | New commands with `--no-loopback4` | 129 | 0 | 1, and 2 without an answer |
 | 0.4.5 | New servers for other machines | 47 | 0 | 0, but 1 without an answer |
 | 0.4.6 | Servers, clients and libraries from a sorted list | 65 | 0 | 1, and 1 without an answer |
+| 1.0.0 | Clients with `--nat64`, 170 runs | 122 | 0 | 0, but 2 without an answer |
 
 The numbers show what the round found before its fixes. The third round started with the program as it was in 0.2.0. The test suites, and commands that had to be corrected first, ran with later builds.
 
@@ -484,6 +488,37 @@ The fixes were made after looking at the wrong answers, so the second column sho
 
 The commands then ran once more on machines without IPv6, where the relay takes the IPv4 address of the same name. One answer was missing: n08 on r05, with a name server that takes 3 seconds. The relay asked for the IPv4 address itself, gave up too early and held up everything else meanwhile. It now takes the address that the program has already asked for, asks once for each name otherwise, and waits up to 5 seconds if nobody is faster. After that all 420 were right on both kinds of machine.
 
+#### Eleventh round: NAT64 and DNS64, the rules, written before the measurement
+
+What the network of `--nat64` does was taken from three documents:
+
+- RFC 6147 (DNS64): an AAAA record is made up from the A record if the name has none of its own, also after errors other than "no such name". Answers that hold only `::ffff:0:0/96` addresses count as empty. Aliases stay in the answer. The time to live is the shorter one of the A record and ten minutes, because the SOA record is not looked at. A question with the CD bit gets the plain answer.
+- RFC 6052: the prefix is `64:ff9b::/96`, and a gateway passes nothing on to private addresses behind it.
+- RFC 7050: `ipv4only.arpa` has 192.0.0.170 and 192.0.0.171, and AAAA records made from them. Programs learn the prefix that way.
+
+The second answer comes from a network without any part of rsSixOnly: a namespace that has only IPv6, a BIND name server with `dns64`, and the gateway tayga between it and a server with one IPv4 and one IPv6 address. The server writes down who arrives.
+
+- Which commands: 134 client commands of Ubuntu 24.04 and Debian packages, in alphabetical order, written down before the first run. They were chosen by hand from the clients that take a host name, so that many languages and libraries are among them.
+- Each runs with a name that has only an IPv4 address. Every fifth one also runs with a name that has both and with the IPv4 address itself.
+- First each command runs on a network with IPv4 and IPv6. If nothing arrives at the server there, the command says nothing and is left out.
+- The right answer is whether anything arrives through the gateway or over IPv6 on the real network. This is written to a file before rsSixOnly runs.
+- A finding with "a dependency there too" is a false alarm if something arrived, and one with "no dependency there" is a miss if nothing did. "Unknown" and "could not check" count as no answer. With `--nat64-only`, exit code 0 means that it arrives, and 1 that it does not.
+
+#### Eleventh round: the result
+
+186 runs of 134 commands. 16 of them, from 12 commands, brought nothing to the server on the network with both protocols, most of them because a library did not work in the test machine. They were left out as the rules say.
+
+| | `--nat64` | `--nat64-only` |
+|---|---|---|
+| right | 168 | 170 |
+| false alarm | 0 | 0 |
+| miss | 0 | 0 |
+| no answer | 2 | 0 |
+
+- 96 commands reach the server that has only IPv4 through the gateway, and 26 do not. Those 26 take only the first address, ask for the A record alone or open an IPv4 socket.
+- One command without an answer checks a port with packets of its own. It failed without IPv4, no finding said why, and a note said that it works with NAT64. The other one opens a second connection after an answer that the server of the test does not give, so the run with NAT64 did not show that one.
+- The commands ran on Linux 6.18. Nothing was measured on the network of an operator.
+
 #### Reading the source again for 0.4.10
 
 Each of these was tried on a running system before and after the change.
@@ -560,6 +595,16 @@ Every command in it was run on Debian 13, with a small name server and web serve
 - Ctrl-C did nothing if it came while the network for the command was being built. A server then ran on, and the next Ctrl-C ended everything without a result. A test on a terminal showed it. After the fix, Ctrl-C at 80 different moments in the first 160 milliseconds ended the run each time.
 - A test suite that needs a database on the machine got an answer that did not say how to let it in. Now a note names `--host-port`.
 - With `--ignore`, the report said that no IPv4 use was seen that explains the failure, although it had just left one out. Now it says that this may be the reason.
+
+### Tried for 1.0.0
+
+- The end-to-end tests with the released file passed on Fedora 32 and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04 (there under sudo and as root only), on Debian 13 for arm64 in an emulator, and on Linux 6.18. Each time as a normal user, under sudo and as root, except where noted.
+- 0.4.11 and 1.0.0 ran the 186 commands of the eleventh round without the new options. 185 reports were the same. The other command keeps a list of names between runs, and with 0.4.11 alone its first and second report differed in the same way.
+- Two rounds of the audit, 168 cases each with the sanitizers on, came out clean. New are name servers that send rubbish to the DNS64 part, rubbish from the program over UDP and TCP, and 1500 random addresses behind the gateway.
+- The DNS parser and the comparison of the two verdicts took 1.6 million damaged packets and 80,000 random runs.
+- The whole machine was compared before and after 21 runs on Ubuntu 24.04, among them the action with both options. Only the files that the command wrote and the report were new, and both belonged to the caller. rsSixOnly still starts nothing but `id`, `getent` and the command.
+- 32 times the program was ended with a signal during the run with NAT64. No process, network or changed setting stayed.
+- Reading the code again before the release: a name server that is asked over TCP and answers one question after the other could have held rsSixOnly up for a long time. The number of such questions has a limit now.
 
 ### Tried for 0.4.11
 
@@ -764,11 +809,10 @@ The DNS parser took three million damaged packets with the address and undefined
 Next, in this order:
 
 1. Try the program on a machine with IPv6 internet access when one is at hand.
-2. Version 1.0.0: networks with NAT64 and DNS64.
+2. Version 2.0.0, candidate: a network that has IPv6 but loses its packets. Many programs wait for minutes there or never go back to IPv4. A run would drop IPv6 packets inside the network of rsSixOnly alone and say which connections never came back to IPv4 and how long the others took.
+3. Version 3.0.0, candidate: ask a running server from an IPv4 and an IPv6 address and report answers that differ. First find out whether a program does this already.
 
-Why this one: the IPv6-only networks that most people meet, those of mobile operators, are not cut off from IPv4. A DNS64 server makes up an IPv6 address for a name that has only an IPv4 one, and a NAT64 gateway passes the connection on. There "Destination has no IPv6 address" is no problem at all, while an address used directly, a client that asks for the A record only and a server on 0.0.0.0 still fail. rsSixOnly cannot tell these two groups apart today, so it reports things that work on such a network, and nobody can test a program for it without building the gateway. An option will add a run on such a network, with the DNS64 answers (RFC 6147) and the gateway in the relay, and each finding will say whether it also counts there.
-
-Candidates for the versions after that, each to be decided when its turn comes: passing UDP on, so that HTTP/3 works in the run, and naming the line of the program that made the call.
+Other candidates: passing UDP on, so that HTTP/3 works in the run, and naming the line of the program that made the call.
 
 Known gaps:
 
@@ -806,6 +850,7 @@ A main version (1.0.0, 2.0.0, 3.0.0) comes out only with a large new feature tha
 | Until | Work |
 |---|---|
 | 31 December 2026 | everything up to 0.4.11: command line, tests, GitHub Action, measurements, fixes |
-| 7 January 2027 | the main versions, each with its own feature, tests, audit and test for damage |
+| 31 December 2026 | 1.0.0: networks with NAT64 and DNS64 |
+| 7 January 2027 | 2.0.0 and 3.0.0, each with its own feature, tests, audit and test for damage |
 
 Not planned: Windows and macOS.

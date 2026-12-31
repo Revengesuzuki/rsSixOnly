@@ -2,6 +2,17 @@
 
 Older versions are described on the [releases page](https://github.com/Revengesuzuki/rsSixOnly/releases) and in [PLAN.md](PLAN.md).
 
+## 1.0.0
+
+New: networks with NAT64 and DNS64. Many IPv6-only networks, those of mobile operators among them, lead to IPv4 servers through a gateway. What fails on a network without any IPv4 can work there.
+
+- `--nat64` runs the command once more on such a network and says for each finding whether it is a dependency there too. This is also in the JSON report, the warnings and the summary page of a workflow.
+- `--nat64-only` checks for such a network alone. A server that has no IPv6 address is no finding then.
+- The name server of that network makes up IPv6 addresses as RFC 6147 says, over UDP and TCP, and answers questions about `ipv4only.arpa`, from which programs learn the prefix of the gateway (RFC 7050). The gateway passes connections on to IPv4 servers, but not to private addresses.
+- What only shows up on the network with NAT64, because the command gets further there, is reported as well.
+
+Without the new options nothing changes, neither the runs nor the report.
+
 ## 0.4.11
 
 An update is recommended for everybody, and most of all for those who use the action or run rsSixOnly with sudo.
