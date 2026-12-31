@@ -23,7 +23,7 @@ rssixonly: 1 IPv4 dependency
 
 The command runs twice, first normally and then on a network that has only IPv6. It can be written in any language, and nothing has to be rebuilt. If it fails only without IPv4 and nothing shows why, it may run again to find the reason, for example with an IPv4 address that leads nowhere.
 
-> Still in development. Linux only, on x86-64 and arm64. The arm64 build has passed the tests in an emulator, not yet on real hardware.
+> Linux only, on x86-64 and arm64.
 
 ## Install
 
@@ -43,7 +43,7 @@ cmake --build build
 sudo cmake --install build
 ```
 
-It needs Linux 5.6 or newer. The tests pass on Fedora 32 (Linux 5.6) and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04, each with its own kernel. The program builds with GCC 11 or newer and with Clang 18.
+It needs Linux 5.6 or newer. The tests pass on Fedora 32 (Linux 5.6) and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04, each with its own kernel, and on arm64 with Debian 13 in an emulator and Ubuntu 24.04 on real hardware. The program builds with GCC 11 or newer and with Clang 18.
 
 Your own internet connection does not need IPv6, only the kernel does. A machine started with `ipv6.disable=1` cannot run it.
 
@@ -108,14 +108,14 @@ rssixonly --host-port 5432 -- ./run-tests.sh
 
 A program that tries IPv6 and also IPv4 is not reported, and neither is anything on 127.0.0.1, with the exceptions in the table. A finding is a dependency, which is not always a mistake: some libraries document IPv4 as their default. `--ignore NAME` hides a destination and `--ignore :PORT` a port.
 
-`--json FILE` also writes the result to a file, with all findings. The terminal shows the first five of one kind for each program.
+`--json FILE` also writes the result to a file, with all findings. An older report is replaced, any other file stays as it is. The terminal shows the first five of one kind for each program.
 
 ## In a workflow
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
 ```yaml
-- uses: Revengesuzuki/rsSixOnly@main
+- uses: Revengesuzuki/rsSixOnly@v3.0.0
   with:
     run: ./run-client.sh
     options: --ignore github.com
@@ -127,7 +127,7 @@ The step fails on exit codes 1 and 2. Findings appear as warnings and on the sum
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/measured-light.webp"><img align="right" width="110" src="docs/images/art/measured-dark.webp" alt=""></picture>
 
-The last broad measurement used 65 commands: servers, clients and libraries from Debian 13, picked by a sorted list. The right answers came from plain network namespaces and were written down before rsSixOnly saw the commands. It got 63 right and raised no false alarm. It missed one dependency, a UDP port whose number changes, and gave no answer for one command that never stops trying again. [PLAN.md](PLAN.md) has the rules and the earlier rounds.
+The last broad measurement used 65 commands: servers, clients and libraries from Debian 13, picked by a sorted list. The right answers came from plain network namespaces and were written down before rsSixOnly saw the commands. It got 63 right and raised no false alarm. It missed one dependency, a UDP port whose number changes, and gave no answer for one command that never stops trying again. Version 3.0.0 gave the same 65 answers. [PLAN.md](PLAN.md) has the rules and the earlier rounds.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 

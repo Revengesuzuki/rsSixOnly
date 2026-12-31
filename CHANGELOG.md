@@ -2,6 +2,17 @@
 
 Older versions are described on the [releases page](https://github.com/Revengesuzuki/rsSixOnly/releases) and in [PLAN.md](PLAN.md).
 
+## 3.0.0
+
+The first release that is not a preview. The number says nothing about versions 1 and 2, which never existed. It was chosen so that all 20 projects of the author carry the same version.
+
+- `--json` no longer overwrites a file that is not an older report. If the name of the file was forgotten, as in `--json ./build.sh`, the program took the script for the report and emptied it.
+- With `sudo`, `--json` gives a report to the caller only if it made the file. The owner of a file that was there before stays the same.
+- The report comes at once after a run with many thousand connections. Before, 16,000 names took 37 seconds.
+- The `options` of the action can be on several lines. Before, only the first line was read.
+- A connection could be taken for established too early if its descriptor had the number of one that had just been closed. The relay then did not try the next address.
+- Name servers count towards the limit of 1024 relayed addresses, so a scan of port 53 no longer runs without a limit.
+
 ## 0.4.10
 
 - The run without IPv4 has only the name server with an IPv6 address, as an IPv6-only network does. Before, the second one could not be reached, and a program that gave up because of it was reported or got "could not check".

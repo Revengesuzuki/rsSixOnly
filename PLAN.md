@@ -64,9 +64,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 31 December 2026, version 0.4.10
+## State on 31 December 2026, version 3.0.0
 
-Working: both runs, the relay for TCP and DNS, all ten findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 0.4.10" and on an emulated arm64 machine, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
+Working: both runs, the relay for TCP and DNS, all ten findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 3.0.0" and on arm64, both on real machines of GitHub and in an emulator, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
 ### Not tried: a machine with IPv6 internet access
 
@@ -494,6 +494,32 @@ Each of these was tried on a running system before and after the change.
 - `--ignore` and `--connect-to` compared names letter by letter, so `Example.com` never matched.
 - Of the packets that a program hands over in one `sendmmsg` call, only the first 64 were looked at. The kernel takes up to 1024.
 
+#### Audit for 3.0.0
+
+The first round read the source, the action and the workflow again and tried 124 cases that could do damage. The program had the address and undefined behaviour sanitizers on and ran on Linux 6.18, as root and as a normal user.
+
+- Empty, binary and huge `/etc/resolv.conf`, `/etc/hosts` and `/etc/nsswitch.conf`, up to 5 MB.
+- A name server that sends rubbish, cut or repeated answers, or nothing.
+- Wrong, empty and very long options, and `--json` on a directory, a link, a script and `/dev/full`.
+- Commands that leave 200 processes behind, end their own process group, close all descriptors, print 50 MB, ask 10,000 questions, pass bad pointers to the kernel, unmount files or take the network apart.
+- rsSixOnly itself ended by a signal at a random moment.
+
+After each case the addresses, routes, network settings, mounts, processes, the files in `/tmp` and a folder with files of a user had to be the same as before. They were, except that one folder of rsSixOnly stays in `/tmp` after SIGKILL, which was known. A separate program gave the parsers, the judge and the reports 60,000 rounds of random input. What the round found:
+
+- `--json ./build.sh` emptied the script. A file that is not empty and not an older report is refused now.
+- Under sudo, `--json` changed the owner of a file that was there before.
+- With 16,000 names the judge took 37 seconds, because it went through all connections for each one. It looks them up by address now and takes 0.05 seconds. On a million random runs the old and the new code gave the same report.
+- The event loop could hand an event of a closed descriptor to a new one with the same number. A connection then counted as established too early, and the relay did not try the next address. A unit test shows it.
+- Only the first line of the action's `options` was read.
+- Name servers did not count towards the limit of 1024 relayed addresses.
+
+After the fixes two more rounds found nothing.
+
+- The second one repeated the 124 cases with the version that became 3.0.0, and the end-to-end tests on Linux 6.18.
+- The third one repeated them with other random values and gave the parsers, the judge and the reports 200,000 more rounds of random input. The 65 commands of the ninth round ran again, and all reports were the same as with 0.4.10. Every command of the README ran on Debian 13 with a small name server and web server in place of the internet, from the build with CMake to `--json`. The steps of the action ran with a good, a damaged, a shortened and a missing download, and it compiled the program each time the file was not the right one. The systems below were part of this round too.
+
+In the first two rounds a test program reported a leak of its own, which has nothing to do with rsSixOnly. In the first round the build with sanitizers crashed inside the sanitizer's own memory functions when 10,000 questions met a silent name server. The normal build did not, and with a smaller reserve for the sanitizer neither did the other. The cause was most likely the user-mode kernel, which allows a limited number of memory areas.
+
 #### Small changes to the code, to see whether a test notices
 
 A script made one small change at a time: a comparison turned round, a number raised by one, a statement left out. The changed program then had to pass the tests.
@@ -535,6 +561,24 @@ Every command in it was run on Debian 13, with a small name server and web serve
 - A test suite that needs a database on the machine got an answer that did not say how to let it in. Now a note names `--host-port`.
 - With `--ignore`, the report said that no IPv4 use was seen that explains the failure, although it had just left one out. Now it says that this may be the reason.
 
+### Tried for 3.0.0
+
+The end-to-end tests ran with the release files on seven systems, each with its own kernel in an emulated machine: as a normal user, under sudo and as root. All of them passed.
+
+| System | Kernel |
+|---|---|
+| Fedora 45, SELinux enforcing | 7.2.11 |
+| Debian 13 | 6.12.122 |
+| Debian 13, arm64 file on an emulated processor | 6.12.122 |
+| Ubuntu 24.04, not as a normal user, because it does not allow that | 6.8.0-155 |
+| Debian 12 | 6.1.0-59 |
+| AlmaLinux 9.9, SELinux enforcing | 5.14.0-741 |
+| Fedora 32, SELinux enforcing | 5.6.6 |
+
+Addresses, routes, settings, mounts and the files in `/tmp` were the same before and after the tests on every one of them, apart from the time that is left for the addresses of the router.
+
+The CI also runs on arm64 now, on a machine of GitHub with a real processor (Linux 7.0). The program was compiled there, all tests passed, and the action checked a client on the internet and downloaded the arm64 file of 0.4.10. The step with a database runs on x86-64 only.
+
 ### Tried for 0.4.10
 
 The end-to-end tests ran with the release files on the same seven systems as for 0.4.9, each with its own kernel in an emulated machine: as a normal user (not on Ubuntu 24.04, which does not allow that), under sudo and as root. All of them passed. They also passed on Linux 6.18 with the address and undefined behaviour sanitizers on, and the program builds without warnings with GCC 13 and Clang 18.
@@ -556,6 +600,8 @@ The end-to-end tests ran with the release files, as a normal user, under sudo an
 | Debian 12 | 6.1.0-59 | passed | passed | passed |
 | AlmaLinux 9.9, SELinux enforcing | 5.14.0-741 | passed | passed | passed |
 | Fedora 32, SELinux enforcing | 5.6.6 | passed | passed | passed |
+
+On 31 December they ran with the released file of 0.4.10, because its run without IPv4 has other name servers, and with 3.0.0. Again 63 were right, s16 was missed and c10 had no answer.
 
 The CI has not run for 0.4.9. Its build and its tests passed on Ubuntu 24.04 in an emulated machine, from the source, and a database on that machine was reachable with `--host-port`. The steps that use the action on the internet are missing.
 
@@ -691,7 +737,7 @@ The DNS parser took three million damaged packets with the address and undefined
 Next, in this order:
 
 1. Try the program on a machine with IPv6 internet access when one is at hand.
-2. From 21 January on, audit and fix only.
+2. Fix what is reported. No new features are planned.
 
 Known gaps:
 
@@ -720,14 +766,15 @@ Cloud images of the distributions work as well and bring their own kernel, compi
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 6. Raise the version of the released action in `.github/workflows/ci.yml`.
 
-v0.1.0 to v0.4.10 were made this way from 25 to 31 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
+v0.1.0 to v0.4.10 were made this way from 25 to 31 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases. v3.0.0 is the first full release. There were no versions 1 and 2. The number was chosen so that all 20 projects of the author carry the same version.
 
 ## Schedule
 
+The first plan had the final version on 23 January 2027. On 31 December 2026 the date moved to 7 January 2027.
+
 | Until | Work |
 |---|---|
-| 10 January 2027 | first working version: command line, tests, GitHub Action |
-| 20 January 2027 | the list above |
-| 23 January 2027 | fixes only, final version |
+| 31 December 2026 | command line, tests, GitHub Action, measurements, version 3.0.0 |
+| 7 January 2027 | last day for 3.0.0, fixes only |
 
 Not planned: Windows and macOS.
