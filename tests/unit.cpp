@@ -567,17 +567,18 @@ int main() {
         };
         SocketTables t;
         Run seen;
-        lookAtPorts(t, seen);
+        lookAtPorts(t, seen, 1);
         CHECK(seen.open.empty());
         const std::string zero6(32, '0');
         t[0] = table("   0: 0706:1F94 00000000:0000 0A 0\n   0: 00000000:1F90 00000000:0000 0A 0\n   1: 0100007F:1F91 00000000:0000 0A 0\n   2: 0100007F:1F90 00000000:0000 0A 0\n"
                      "   3: 0100007F:1F92 0100007F:9999 0A 0\n   4: 00000000:1F93 00000000:0000 01 0\n   5: 00000000:1F95 00000000:0000 0A 0\n");
-        t[1] = table("   0: " + zero6 + ":1F90 " + zero6 + ":0000 0A 0\n   1: 00000000000000000000000001000000:1F95 " + zero6 + ":0000 0A 0\n");
+        t[1] = table("   2: B80D0120000000000000000002000000:C001 B80D0120000005000000000007000000:01BB 02 0\n   3: " + zero6 + ":1F90 B80D0120000005000000000008000000:01BB 01 0\n   0: " + zero6 + ":1F90 " + zero6 + ":0000 0A 0\n   1: 00000000000000000000000001000000:1F95 " + zero6 + ":0000 0A 0\n");
         t[2] = table("   0: 02064264:0035 00000000:0000 07 0\n   1: 00000000:0036 00000000:0000 0A 0\n   2: 00000000:0000 00000000:0000 07 0\n");
         t[3] = table("");
-        lookAtPorts(t, seen);
-        lookAtPorts(t, seen);
+        lookAtPorts(t, seen, 1);
+        lookAtPorts(t, seen, 1);
         CHECK(seen.open.size() == 4);
+        CHECK(seen.waiting6.size() == 1 && seen.waiting6.begin()->first.text() == "[2001:db8:5::7]:443" && seen.waiting6.begin()->second == 1);
         const std::pair<Proto, uint16_t> all{T, 8080}, inside{T, 8081}, only4{T, 8085}, udp{U, 53};
         CHECK(seen.open[only4].v4 == 2 && seen.open[only4].both == 0);  // ::1 cannot be reached from outside
         CHECK(seen.open[all].v4 == 2 && seen.open[all].both == 2 && seen.open[all].loopback == 0);
@@ -883,6 +884,80 @@ int main() {
         CHECK(write(fresh[1], "x", 1) == 1);
         loop.turn(0);
         CHECK(wrong == 1);
+    }
+
+    {
+        // --broken-ipv6: who goes back to IPv4, and when.
+        const Addr six = at("2001:db8:5::7"), four = at("198.51.100.7"), six2 = at("2001:db8:5::8");
+        struct Try { double at; Addr to; const char* who = "app"; };
+        auto lossy = [&](std::vector<Try> tries, std::map<Addr, double> waiting, double seconds, int exit = 0) {
+            Run r;
+            r.lookups["dual.test"].a = {four.host()}, r.lookups["dual.test"].aaaa = {six.host(), six2.host()};
+            r.lookups["dual.test"].askedAaaa = r.lookups["none.test"].askedAaaa = true;
+            r.lookups["none.test"].a = {at("198.51.100.8").host()};
+            r.lookups["six.test"].aaaa = {at("2001:db8:5::9").host()};
+            for (auto& t : tries) r.attempts.push_back({t.at, t.who, t.to});
+            r.waiting6 = waiting;
+            r.seconds = seconds, r.exitCode = exit;
+            return r;
+        };
+        auto stopped = [](Run r) { return r.stopped = true, r.stoppedAt = r.seconds, r.exitCode = 143, r; };
+        const Run fine = lossy({}, {}, 0.1);
+        auto says = [](const Verdict& v, const char* text) {
+            for (auto& f : v.findings) if (f.evidence.find(text) != std::string::npos) return true;
+            for (auto* all : {&v.notes, &v.unchecked}) for (auto& s : *all) if (s.find(text) != std::string::npos) return true;
+            return false;
+        };
+        auto v = judgeLoss(&fine, lossy({{0, six}, {0.25, four}}, {{six, 0.2}}, 0.5), {});
+        CHECK(v.code() == 0 && says(v, "turned to IPv4 after 0.2 seconds"));
+        v = judgeLoss(&fine, lossy({{0, six}, {130, four}}, {{six, 130}}, 131), {});
+        CHECK(v.code() == 1 && v.findings[0].kind == Kind::SlowFallback && v.findings[0].target == "dual.test:443" && says(v, "instead of 0.1 seconds"));
+        CHECK(json(v, "x", &fine, &fine).find("\"does-not-cope\"") != std::string::npos && json(v, "x", &fine, &fine).find("\"broken_ipv6\": {") != std::string::npos);
+        CHECK(judgeLoss(&fine, lossy({{0, six}, {9.9, four}}, {}, 11), {}).code() == 0);
+        CHECK(judgeLoss(&fine, lossy({{0, six}, {10, four}}, {}, 11), {}).code() == 1);
+        // Several addresses, one after the other, and a second connection.
+        v = judgeLoss(&fine, lossy({{0, six}, {5, six2}, {10, four}, {20, six}, {23, four}}, {}, 24), {});
+        CHECK(v.code() == 1 && says(v, "10 seconds at most, 13 seconds in all"));
+        // Right after the first one, a second one hangs.
+        CHECK(judgeLoss(&fine, lossy({{0, six}, {0.3, four}, {0.4, six}}, {{six, 60}}, 60), {}).code() == 1);
+        // The second connection hangs. The first one was fine.
+        v = judgeLoss(&fine, lossy({{0, six}, {0.3, four}, {5, six}}, {{six, 9}}, 9, 1), {});
+        CHECK(v.code() == 1 && v.findings[0].kind == Kind::NoFallback && says(v, "gave up after 4.0 seconds and did not try IPv4. The program also got an IPv4 address"));
+        // Both at once, IPv4 first.
+        CHECK(judgeLoss(&fine, lossy({{0, four}, {0.3, six}}, {{six, 5}}, 60), {}).code() == 0);
+        // Given up quickly: a finding only if the command fails.
+        CHECK(judgeLoss(&fine, lossy({{0, six}}, {{six, 0.4}}, 60), {}).code() == 2);
+        CHECK(judgeLoss(&fine, lossy({{0, six}}, {{six, 1}}, 1, 1), {}).code() == 1);
+        CHECK(judgeLoss(&fine, lossy({{0, six}}, {{six, 3}}, 60), {}).code() == 1);
+        // Stopped from outside.
+        CHECK(says(judgeLoss(&fine, stopped(lossy({{0, six}}, {{six, 3}}, 3)), {}), "more time") );
+        v = judgeLoss(&fine, stopped(lossy({{0, six}}, {{six, 12}}, 12)), {});
+        CHECK(v.code() == 1 && says(v, "still waiting after 12 seconds"));
+        CHECK(judgeLoss(&fine, stopped(lossy({{0, six}}, {{six, 3}}, 12)), {}).code() == 1);
+        // Another program that is fast does not cover up for this one.
+        CHECK(judgeLoss(&fine, lossy({{0, six}, {0.1, six, "b"}, {0.3, four, "b"}}, {{six, 60}}, 60), {}).findings.size() == 1);
+        // A name without an IPv4 address leaves no choice.
+        Context ctx;
+        const Run only6 = lossy({{0, at("2001:db8:5::9")}}, {{at("2001:db8:5::9"), 60}}, 60, 1);
+        CHECK(namesWithoutIpv4(only6) == std::set<std::string>{"six.test"});
+        CHECK(says(judgeLoss(&fine, only6, ctx), "got no IPv4 address for the name"));
+        ctx.known["six.test"].hasA = false;
+        CHECK(judgeLoss(&fine, only6, ctx).code() == 2);
+        ctx.known["six.test"].hasA = true;
+        CHECK(says(judgeLoss(&fine, only6, ctx), "has an IPv4 address, and the program did not get it"));
+        // Fixed addresses, of one kind and of both.
+        const Addr fixed = at("2001:db8:7::1");
+        v = judgeLoss(&fine, lossy({{0, fixed}}, {{fixed, 60}}, 60), {});
+        CHECK(v.code() == 1 && v.findings[0].target == "[2001:db8:7::1]:443");
+        CHECK(judgeLoss(&fine, lossy({{0, fixed}, {1, at("8.8.8.8")}}, {}, 60), {}).code() == 0);
+        // Nothing to look at.
+        CHECK(judgeLoss(&fine, lossy({{0, four}}, {}, 1), {}).code() == 0);
+        CHECK(judgeLoss(&fine, lossy({{0, at("198.51.100.8")}}, {}, 1), {}).code() == 2);
+        CHECK(judgeLoss(&fine, lossy({{0, at("8.8.8.8")}}, {}, 1), {}).code() == 0);
+        CHECK(judgeLoss(&fine, lossy({{0, at("::1")}}, {}, 1), {}).code() == 2);
+        CHECK(judgeLoss(nullptr, lossy({}, {}, 1, 3), {}).code() == 2);
+        ctx.ignore = {"dual.test"};
+        CHECK(judgeLoss(&fine, lossy({{0, six}}, {{six, 60}}, 60), ctx).code() == 2);
     }
 
     std::printf("%d failed\n", bad);

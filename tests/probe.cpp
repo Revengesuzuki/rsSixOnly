@@ -6,6 +6,7 @@
 #include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
@@ -322,6 +323,28 @@ int main(int argc, char** argv) {
             int fd = socket(AF_INET6, SOCK_DGRAM, 0);
             (void)!sendto(fd, "x", 1, 0, reinterpret_cast<sockaddr*>(&s), sizeof s);
             close(fd);
+        }
+        return 0;
+    }
+    if (m == "hurry") {  // HOST MS [N]: waits that long for IPv6 before it takes IPv4, N times
+        addrinfo h{}, *r = nullptr;
+        h.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(a.c_str(), "7007", &h, &r)) return 3;
+        for (int n = argc > 4 ? std::atoi(argv[4]) : 1; n > 0; --n) {
+            bool done = false;
+            for (int family : {AF_INET6, AF_INET})
+                for (auto* i = r; i && !done; i = i->ai_next) {
+                    if (i->ai_family != family) continue;
+                    int fd = socket(family, SOCK_STREAM | SOCK_NONBLOCK, 0);
+                    (void)!connect(fd, i->ai_addr, i->ai_addrlen);
+                    pollfd p{fd, POLLOUT, 0};
+                    if (poll(&p, 1, std::atoi(argv[3])) == 1) {
+                        fcntl(fd, F_SETFL, 0);
+                        done = talk(fd);
+                    }
+                    close(fd);
+                }
+            if (!done) return 4;
         }
         return 0;
     }
