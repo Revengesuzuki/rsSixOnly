@@ -398,9 +398,13 @@ int main(int argc, char** argv) {
         std::cerr << "rssixonly: " << problem << "\n";
         // ENOSPC is what a system says that allows no user namespaces at all.
         bool rights = problem.ends_with(std::strerror(EPERM)) || problem.ends_with(std::strerror(EACCES)) || problem.ends_with(std::strerror(ENOSPC));
-        if (geteuid() != 0 && rights)
+        if (geteuid() != 0 && rights) {
+            // Whole paths, so that sudo looks nothing up in the caller's PATH.
+            char self[4096];
+            ssize_t n = readlink("/proc/self/exe", self, sizeof self);
             std::cerr << "  Some systems do not let normal users create a network. This works there, and the command still runs as you:\n"
-                         "  sudo -E env \"PATH=$PATH\" " << argv[0] << " ...\n";
+                         "  sudo -E /usr/bin/env \"PATH=$PATH\" " << (n > 0 ? std::string(self, size_t(n)) : argv[0]) << " ...\n";
+        }
     } catch (const std::exception& e) {
         problem = e.what();
         std::cerr << "rssixonly: " << problem << "\n";
