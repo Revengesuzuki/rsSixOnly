@@ -159,13 +159,16 @@ static int answers(const std::string& kind) {
                 if (kind == "dies" && six) return 3;
                 if (!(kind == "hangs-up" && six)) {
                     std::string text = "visit " + std::to_string(++visits) + " from " + ip + "\n";
+                    if (kind == "endless") text = "", out = "HTTP/1.1 200 OK\r\n\r\n";
                     if (kind == "cuts") text = "name " + std::string(ip).substr(0, std::string(ip).find(':')) + "\n";
+                    const bool missing = kind == "missing";
                     const bool deny = six && (kind == "denies" || (kind == "path" && ask.starts_with("GET /a?b=1 HTTP/1.1\r\nHost: my.test:7009\r\n")));
-                    out = std::string("HTTP/1.1 ") + (deny ? "403 Forbidden" : "200 OK") + "\r\nContent-Length: " + std::to_string(text.size()) +
+                    if (out.empty()) out = std::string("HTTP/1.1 ") + (missing ? "404 Not Found" : deny ? "403 Forbidden" : "200 OK") + "\r\nContent-Length: " + std::to_string(text.size()) +
                           (six && kind == "header" ? "\r\nX-Secret: 1" : "") + "\r\n\r\n" + text;
                 }
             }
             (void)!send(c, out.data(), out.size(), MSG_NOSIGNAL);
+            while (kind == "endless" && send(c, "tick\n", 5, MSG_NOSIGNAL) == 5) usleep(300000);
             close(c);
         }
     }
@@ -424,6 +427,7 @@ int main(int argc, char** argv) {
     }
     if (m == "listen4") return server(AF_INET, 7008) < 0;
     if (m == "answers") return answers(a);
+    if (m == "daemon") return server(AF_INET6, 7009) < 0;  // what a server looks like that goes to the background
     if (m == "listen4-udp") {
         sockaddr_in s{};
         s.sin_family = AF_INET;

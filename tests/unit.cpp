@@ -991,6 +991,19 @@ int main() {
         const std::string chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
         CHECK(same({http("abcd"), data(chunked + "4\r\nabcd\r\n0\r\n\r\n"), data(chunked + "1\r\na\r\n3\r\nbcd\r\n0\r\n\r\n"), http("abcd")}) == Same::Yes);
         CHECK(same({data(chunked + "fffffff\r\nab"), data(chunked + "zz"), data(chunked + "4"), data(chunked + "\r\n")}) != Same::No);
+        // an address in two pieces
+        CHECK(same({http(four + "\n"), data(chunked + "4\r\n2001\r\n11\r\n:db8:51:100::66\n\r\n0\r\n\r\n"), http(six + "\n"), http(four + "\n")}) == Same::Yes);
+        // answers that were cut, by their size and by the time
+        auto page = [&](const std::string& ip) {
+            std::string s = "HTTP/1.1 200 OK\r\n\r\n{";
+            while (s.size() < kMostText) s += "\"" + ip + "\",";
+            return Answer{Outcome::Data, s.substr(0, kMostText), 0, true};
+        };
+        CHECK(same({page(four), page(six), page(six), page(four)}) == Same::Yes);
+        CHECK(same({page(four), page(four + "0"), page(four + "0"), page(four)}) == Same::No);
+        auto shortened = [](Answer a) { return a.cut = true, a; };
+        CHECK(same({shortened(data("a\nb\nc\n")), shortened(data("a\nb\n")), shortened(data("a\nb\n")), shortened(data("a\nb\nc\n"))}) == Same::Yes);
+        CHECK(same({data("a\nb\nc\n"), shortened(data("a\nb\n")), shortened(data("a\nb\n")), data("a\nb\nc\n")}) == Same::No);
         // content of another length each time
         c = compareAnswers({http("a b\nhi\n"), http("a\nho\n"), http("a b c\nho\n"), http("a b c d\nhi\n")});
         CHECK(c.same == Same::No && c.why.find("\"hi\" over IPv4 and \"ho\"") != std::string::npos);
@@ -1000,9 +1013,15 @@ int main() {
         CHECK(same({http("reset 1798743394"), http("reset 1798743395"), http("reset 1798743395"), http("reset 1798743394")}) == Same::Yes);
         CHECK(same({http("n 1798743394"), http("n 1798753395"), http("n 1798753395"), http("n 1798743394")}) == Same::No && same({http("n 12"), http("n 13"), http("n 13"), http("n 12")}) == Same::No);
         CHECK(same({http("a", "RateLimit-Reset: 9\r\n"), http("a", "RateLimit-Reset: 8\r\n"), http("a", "RateLimit-Reset: 8\r\n"), http("a", "RateLimit-Reset: 9\r\n")}) == Same::Yes);
+        // answers that say little
+        CHECK(compareAnswers({http("a", "", "404 Not Found"), http("a", "", "404 Not Found"), http("a", "", "404 Not Found"), http("a", "", "404 Not Found")}).error == "HTTP/1.1 404 Not Found");
+        CHECK(compareAnswers({http("a"), http("a"), http("a"), http("a")}).error.empty() && compareAnswers({data("HTTP/1.1 "), data("HTTP/1.1 "), data("HTTP/1.1 "), data("HTTP/1.1 ")}).error.empty());
+        const Answer alert = data("\x15\x03\x01");
+        CHECK(same({alert, alert, alert, alert}) == Same::Unclear && compareAnswers({alert, alert, alert, alert}).why.find("TLS") != std::string::npos);
         // no answer
         const Answer refused{Outcome::Refused, "", 0}, closed{Outcome::Closed, "", 0}, silent{Outcome::Silent, "", 0};
         CHECK(same({refused, refused, refused, refused}) == Same::Unclear && same({closed, closed, closed, closed}) == Same::Unclear);
+        CHECK(settled({{silent, silent, silent, silent}}) && !settled({{closed, closed, closed, closed}}) && !settled({{http("a"), silent, silent, http("a")}}));
         CHECK(same({http("a"), silent, silent, http("a")}) == Same::No && same({http("a"), silent, http("a"), http("a")}) == Same::Unclear);
         CHECK(complete("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nab") && !complete("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na") && !complete("HTTP/1.1 200 OK\r\n\r\nab"));
         CHECK(complete("HTTP/1.1 204 No\r\n\r\n") && complete(chunked + "1\r\na\r\n0\r\n\r\n") && !complete(chunked + "1\r\na\r\n") && !complete("220 hi\r\n"));
