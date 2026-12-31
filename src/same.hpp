@@ -18,6 +18,7 @@ struct Compared {
     std::string why;          // the difference, or why there is no answer
     bool address = false;     // the answers name the machine that asked
     bool changing = false;    // the content is another one each time
+    std::string error;        // the status line, if it is the same and says that this failed
 };
 
 // Answers over IPv4, IPv6, IPv6 and IPv4, in this order.
@@ -28,6 +29,8 @@ inline constexpr int kSteady = 3;
 inline constexpr size_t kMostRounds = 6;
 bool settled(const std::vector<Round>& rounds);
 Verdict judgeSame(const Run& r, const Context& ctx);
+// No more than this is read of an answer.
+inline constexpr size_t kMostText = 256 * 1024;
 // What a server is asked. It gets the name of its machine, not an address.
 std::string request(const Question& q);
 // Whether nothing can follow what has arrived.

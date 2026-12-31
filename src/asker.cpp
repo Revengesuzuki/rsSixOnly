@@ -13,11 +13,12 @@ namespace {
 
 using namespace std::chrono_literals;
 
-constexpr size_t kMostPorts = 50, kMostText = 256 * 1024;
+constexpr size_t kMostPorts = 50;
 constexpr int kLooks = 5;            // a port has to stay open that often, ten times a second
 constexpr auto kGreeting = 500ms;    // servers that speak first do it by then
 constexpr auto kPatience = 10s;      // for an answer
 constexpr auto kPause = 1s;          // this much silence ends an answer without a length
+constexpr auto kLongest = 10s;       // for an answer that goes on and on
 constexpr auto kOtherPorts = 2s;     // for more ports to come up
 constexpr auto kNoPort = 60s;        // for the first one
 constexpr int kInside = 100;         // so many looks at a port on 127.0.0.1 alone are enough
@@ -45,14 +46,17 @@ void Asker::tick() {
         if (!connected_) {
             if (now - since_ >= kPatience) end(Outcome::Silent);
         } else if (!sent_) {
+            if (now - since_ >= kLongest) return end(Outcome::Data, true);
             if (!text_.empty() ? now - last_ >= kPause : now - since_ >= kGreeting) {
                 if (!text_.empty()) return end(Outcome::Data);
                 const std::string ask = request(run_.asked[at_].question);
                 sent_ = true;
                 // It fits into the buffer of a new connection. A server that has gone shows below.
                 (void)!send(fd_.get(), ask.data(), ask.size(), MSG_NOSIGNAL);
-                last_ = now;
+                last_ = since_ = now;
             }
+        } else if (!text_.empty() && now - since_ >= kLongest) {
+            end(Outcome::Data, true);
         } else if (!text_.empty() ? now - last_ >= kPause : now - last_ >= kPatience) {
             end(text_.empty() ? Outcome::Silent : Outcome::Data);
         }
@@ -101,7 +105,8 @@ void Asker::ready() {
         int err = 0;
         socklen_t n = sizeof err;
         getsockopt(fd_.get(), SOL_SOCKET, SO_ERROR, &err, &n);
-        if (err) return end(Outcome::Refused);
+        // A server that hangs up at once can be quicker than this look.
+        if (err) return end(err == ECONNRESET ? Outcome::Closed : Outcome::Refused);
         connected_ = true;
         since_ = now;
         return loop_.change(fd_.get(), EPOLLIN);
@@ -114,16 +119,19 @@ void Asker::ready() {
         text_.append(b, size_t(n));
         last_ = now;
         if (text_.size() < kMostText && !(sent_ && complete(text_))) return;
-        text_.resize(std::min(text_.size(), kMostText));
+        if (text_.size() >= kMostText) {
+            text_.resize(kMostText);
+            return end(Outcome::Data, true);
+        }
     }
     end(text_.empty() ? Outcome::Closed : Outcome::Data);
 }
 
-void Asker::end(Outcome o) {
+void Asker::end(Outcome o, bool cut) {
     if (fd_) loop_.drop(fd_.get());
     fd_.reset();
     run_.asked[at_].lost |= o != Outcome::Data;
-    round_[size_t(turn_)] = {o, text_, o == Outcome::Data ? run_.asked[at_].firstByte : 0};
+    round_[size_t(turn_)] = {o, text_, o == Outcome::Data ? run_.asked[at_].firstByte : 0, cut};
     if (++turn_ < 4) return begin();
     turn_ = 0;
     auto& a = run_.asked[at_];

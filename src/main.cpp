@@ -100,6 +100,7 @@ Question parseUrl(const std::string& s) {
         q.host.resize(c);
     }
     const bool plain = std::ranges::all_of(s, [](unsigned char c) { return c > 32 && c < 127; });
+    if (s.size() > 8000) throw Usage("--ask takes addresses of up to 8000 characters");
     if (!plain || q.host.empty() || q.host.find_first_of("@?#") != std::string::npos)
         throw Usage("--ask needs an address such as http://localhost:8080/login, got \"" + s + "\"");
     return q;

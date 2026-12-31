@@ -50,6 +50,7 @@ struct Answer {
     Outcome outcome = Outcome::Refused;
     std::string text;
     double seconds = 0;
+    bool cut = false;  // there was more, or it did not end
 };
 using Round = std::array<Answer, 4>;  // over IPv4, IPv6, IPv6 and IPv4
 

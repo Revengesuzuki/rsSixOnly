@@ -260,8 +260,27 @@ Compared compareAnswers(const Round& r) {
     if (r[0].outcome != r[3].outcome || r[1].outcome != r[2].outcome) return c.why = "it does not answer in the same way each time", c;
     if (r[0].outcome != r[1].outcome) return c.same = Same::No, c.why = std::string("Over IPv4 ") + told(r[0].outcome) + ", and over IPv6 " + told(r[1].outcome) + ".", c;
     if (r[0].outcome != Outcome::Data) return c.why = told(r[0].outcome), c;
+    // An alert, which is all that TLS has to say about a plain request.
+    if (std::ranges::all_of(r, [](auto& a) { return a.text.starts_with("\x15\x03"); })) return c.why = "it speaks TLS, and only plain HTTP can be asked", c;
     std::array<Parts, 4> p;
-    for (size_t i = 0; i < 4; ++i) p[i] = split(withoutAddresses(r[i].text, c.address));
+    for (size_t i = 0; i < 4; ++i) {
+        p[i] = split(r[i].text);
+        p[i].first = withoutAddresses(p[i].first, c.address);
+        for (auto& [name, value] : p[i].headers) value = withoutAddresses(value, c.address);
+        p[i].content = withoutAddresses(p[i].content, c.address);
+    }
+    // Four answers that were cut end wherever the reading stopped, and an address of
+    // another length moves that place. Only what all of them have is compared. One
+    // that ended by itself close to the limit counts as cut.
+    constexpr size_t kClose = 4096, kPieceOfAddress = 100;
+    if (std::ranges::all_of(r, [](auto& a) { return a.cut || a.text.size() + kClose > kMostText; })) {
+        size_t least = kMostText;
+        for (size_t i = 0; i < 4; ++i) {
+            const size_t n = p[i].content.size();
+            least = std::min(least, r[i].text.size() < kMostText ? n : n - std::min(n, kPieceOfAddress));
+        }
+        for (auto& x : p) x.content.resize(least);
+    }
     if (p[0].first != p[3].first || p[1].first != p[2].first) return c.why = "its answers begin with another line each time", c;
     auto differ = [&](const std::string& where, const std::string& four, const std::string& six) {
         c.same = Same::No;
@@ -286,12 +305,16 @@ Compared compareAnswers(const Round& r) {
     auto d = compareText({p[0].content, p[1].content, p[2].content, p[3].content});
     if (d.differs) return differ("The first line of the content that differs is", d.four, d.six);
     c.same = Same::Yes;
+    if (auto s = p[0].first.find(' '); s != std::string::npos && s + 1 < p[0].first.size() && (p[0].first[s + 1] == '4' || p[0].first[s + 1] == '5')) c.error = p[0].first;
     c.changing = d.loose;
     return c;
 }
 
 bool settled(const std::vector<Round>& rounds) {
-    return !rounds.empty() && (compareAnswers(rounds.back()).same == Same::Yes || rounds.size() == kMostRounds || differences(rounds) == kSteady);
+    if (rounds.empty()) return false;
+    // Nothing comes of asking again, and each silence takes a while.
+    if (std::ranges::all_of(rounds.back(), [](auto& a) { return a.outcome == Outcome::Silent; })) return true;
+    return compareAnswers(rounds.back()).same == Same::Yes || rounds.size() == kMostRounds || differences(rounds) == kSteady;
 }
 
 Verdict judgeSame(const Run& r, const Context& ctx) {
@@ -326,6 +349,7 @@ Verdict judgeSame(const Run& r, const Context& ctx) {
             v.findings.push_back({Kind::OtherAnswer, where, Proto::Tcp, who, c.why, kSteady});
         else if (c.same == Same::Yes) {
             ++same;
+            if (!c.error.empty()) v.notes.push_back(where + ", " + who + ": each answer was " + shown(c.error) + ", so little was compared. --ask names an address that the server knows.");
             if (c.changing) v.notes.push_back(where + ", " + who + ": the content is another one each time, so only lines that never change were compared.");
         } else {
             const std::string why = "Not compared: " + where + ", " + who + ". Asked " + std::to_string(a.rounds.size() * 4) + " times, " +
@@ -344,7 +368,9 @@ Verdict judgeSame(const Run& r, const Context& ctx) {
     v.unchecked.insert(v.unchecked.end(), r.blind.begin(), r.blind.end());
     if (v.findings.empty() && v.unchecked.empty() && same == 0) {
         const bool inside = std::ranges::any_of(r.events, [](auto& p) { return p.first.act == Act::Listen && p.first.addr.scope() == Scope::Loopback; });
+        const bool early = std::ranges::any_of(r.events, [](auto& p) { return p.first.act == Act::Listen && p.first.addr.reachable(); });
         v.unchecked.push_back(hidden   ? "Nothing is left to ask besides what --ignore hides."
+                              : early  ? "The command ended or closed its port before anybody could ask. A server has to stay in the foreground."
                               : inside ? "The command opened TCP ports on 127.0.0.1 or ::1 alone. Other machines cannot reach those, so nobody could ask. Let it listen on all addresses."
                                        : "The command opened no TCP port that other machines can reach, so there was nobody to ask.");
     }

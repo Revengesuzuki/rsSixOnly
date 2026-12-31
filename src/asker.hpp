@@ -19,7 +19,7 @@ private:
     void add(Question q);
     void begin();
     void ready();
-    void end(Outcome o);
+    void end(Outcome o, bool cut = false);
 
     Loop& loop_;
     Sandbox& box_;
