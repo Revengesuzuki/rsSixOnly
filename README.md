@@ -57,7 +57,7 @@ It needs Linux 5.6 or newer. The tests pass on Fedora 32 (Linux 5.6) and 45, Deb
 
 Your own internet connection does not need IPv6, only the kernel does. A machine started with `ipv6.disable=1` cannot run it.
 
-Ubuntu 24.04 and some other systems do not let normal users create a network. The program then ends with "could not check" and "Permission denied" or "Operation not permitted". Use `sudo -E env "PATH=$PATH" rssixonly -- command`. The command itself still runs as you.
+Ubuntu 24.04 and some other systems do not let normal users create a network. The program then ends with "could not check" and "Permission denied" or "Operation not permitted". Use `sudo -E /usr/bin/env "PATH=$PATH" /usr/local/bin/rssixonly -- command`. The command itself still runs as you.
 
 ## What to run
 
@@ -125,7 +125,7 @@ A program that tries IPv6 and also IPv4 is not reported, and neither is anything
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
 ```yaml
-- uses: Revengesuzuki/rsSixOnly@v3.0.0
+- uses: Revengesuzuki/rsSixOnly@v3.0.1
   with:
     run: ./run-client.sh
     options: --ignore github.com

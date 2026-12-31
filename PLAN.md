@@ -64,7 +64,7 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 31 December 2026, version 3.0.0
+## State on 31 December 2026, version 3.0.1
 
 Working: both runs, the relay for TCP and DNS, all ten findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 3.0.0" and on arm64, both on real machines of GitHub and in an emulator, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
@@ -579,6 +579,18 @@ Addresses, routes, settings, mounts and the files in `/tmp` were the same before
 
 The CI also runs on arm64 now, on a machine of GitHub with a real processor (Linux 7.0). The program was compiled there, all tests passed, and the action checked a client on the internet and downloaded the arm64 file of 0.4.10. The step with a database runs on x86-64 only.
 
+### Tried for 3.0.1
+
+What runs as root was listed from the source. The program starts `/usr/bin/id` and `/usr/bin/getent` through `/bin/sh`, all with whole paths, and builds the network with system calls alone. The command itself runs as the caller. The action adds `sudo` and `env`.
+
+On Ubuntu 24.04 and AlmaLinux 9.9 a folder held harmless files with the names of 72 system programs, and broken libraries. It was put in the search path in seven ways, with and without `secure_path` in the settings of sudo. Each file noted who ran it.
+
+- The program ran none of them as root. That was also so with ten settings of the environment that change how a shell or the C library starts, and with shell functions of the same names.
+- The action and the sudo command in the README ran one of them, `env`, as root, but only without `secure_path`. Both use whole paths now, and the CI tests the action that way.
+- The first try on Ubuntu noticed nothing, because the kernel did not let root write to the log in `/tmp`. The test now has a control that has to be noticed.
+
+The end-to-end tests passed with the released file on Linux 6.18, Fedora 32, Debian 13 and Ubuntu 24.04, there under sudo and as root only. The other systems were not tried again, because only a message changed in the program.
+
 ### The README, checked again after 3.0.0
 
 The options, exit codes, names of findings, numbers and pictures were compared with the program one by one. One sentence was wrong: `--json` does write to an empty file that is no report. The commands at the top of the README run in the workflow of rsSixOnly-example. The program was also built once more with GCC 11 and 12, without warnings.
@@ -772,7 +784,7 @@ Cloud images of the distributions work as well and bring their own kernel, compi
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 6. Raise the version of the released action in `.github/workflows/ci.yml`.
 
-v0.1.0 to v0.4.10 were made this way from 25 to 31 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases. v3.0.0 is the first full release. There were no versions 1 and 2. The number was chosen so that all 20 projects of the author carry the same version.
+v0.1.0 to v0.4.10 were made this way from 25 to 31 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases. v3.0.0 is the first full release, v3.0.1 followed on the same day. There were no versions 1 and 2. The number was chosen so that all 20 projects of the author carry the same version.
 
 ## Schedule
 
@@ -780,7 +792,7 @@ The first plan had the final version on 23 January 2027. On 31 December 2026 the
 
 | Until | Work |
 |---|---|
-| 31 December 2026 | command line, tests, GitHub Action, measurements, version 3.0.0 |
+| 31 December 2026 | command line, tests, GitHub Action, measurements, versions 3.0.0 and 3.0.1 |
 | 7 January 2027 | last day for 3.0.0, fixes only |
 
 Not planned: Windows and macOS.

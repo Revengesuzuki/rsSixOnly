@@ -2,6 +2,15 @@
 
 Older versions are described on the [releases page](https://github.com/Revengesuzuki/rsSixOnly/releases) and in [PLAN.md](PLAN.md).
 
+## 3.0.1
+
+An update is recommended for everybody who uses the action or runs rsSixOnly with sudo.
+
+- On systems where sudo has no search path of its own (`secure_path`), the action could start a program from the search path of the workflow as root. It uses the programs of the system now. The standard machines of GitHub have `secure_path`.
+- The README and the message about missing rights now show the sudo command with whole paths, for the same reason.
+
+The program itself did not start anything from the search path as root in the tests, in any version that was tried (3.0.0 and 3.0.1).
+
 ## 3.0.0
 
 The first release that is not a preview. The number says nothing about versions 1 and 2, which never existed. It was chosen so that all 20 projects of the author carry the same version.
