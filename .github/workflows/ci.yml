@@ -55,3 +55,18 @@ jobs:
         run: |
           "$RUNNER_TEMP/rssixonly/rssixonly" --version
           file "$RUNNER_TEMP/rssixonly/rssixonly" | grep 'statically linked'
+      - name: A program of the project with a well-known name
+        run: |
+          mkdir own
+          printf '#!/bin/sh\n[ "$(/usr/bin/id -u)" != 0 ] || /usr/bin/touch /var/tmp/as-root\nexec /usr/bin/env "$@"\n' > own/env
+          chmod +x own/env
+          echo "$PWD/own" >> "$GITHUB_PATH"
+          echo 'Defaults !secure_path' | sudo tee /etc/sudoers.d/own-path
+          PATH="$PWD/own:$PATH" sudo env true
+          sudo rm /var/tmp/as-root  # fails if this test could not notice anything
+      - name: The action beside it
+        uses: ./
+        with:
+          run: curl -sS -o /dev/null https://www.google.com/
+      - name: It did not run as root
+        run: test ! -e /var/tmp/as-root
