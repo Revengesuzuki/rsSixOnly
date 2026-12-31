@@ -133,7 +133,8 @@ std::optional<std::vector<Addr>> ask(const std::vector<Addr>& resolvers, const s
         socklen_t len = resolvers[which].to(ss);
         if (!fd || connect(fd.get(), reinterpret_cast<sockaddr*>(&ss), len) < 0 || send(fd.get(), q.data(), q.size(), 0) < 0) continue;
         pollfd pf{fd.get(), POLLIN, 0};
-        while (poll(&pf, 1, 1500) > 0) {
+        // A slow one gets as long as systems give it, once nobody was faster.
+        while (poll(&pf, 1, i < resolvers.size() ? 1500 : 5000) > 0) {
             uint8_t b[4096];
             ssize_t n = recv(fd.get(), b, sizeof b, 0);
             if (n <= 0) break;

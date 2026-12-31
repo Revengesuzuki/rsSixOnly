@@ -48,6 +48,7 @@ private:
     static void failDns(const Question& q);
     void accept(int listener, const Addr& to);
     std::vector<Addr> targets(const Addr& to, std::string& name);
+    const std::vector<Addr>& ipv4Of(const std::string& name);
     void dialNext(const std::shared_ptr<Pipe>& p);
     void askElsewhere(const std::shared_ptr<Pipe>& p);
     void refresh(const std::shared_ptr<Pipe>& p);
@@ -62,6 +63,7 @@ private:
     std::map<std::pair<Proto, Addr>, Fd> sockets_;
     std::list<std::shared_ptr<Question>> questions_;
     std::set<std::shared_ptr<Pipe>> pipes_;
+    std::map<std::string, std::vector<Addr>> four_;
 };
 
 }  // namespace six

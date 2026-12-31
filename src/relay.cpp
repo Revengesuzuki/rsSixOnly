@@ -222,6 +222,20 @@ void Relay::expect(Proto proto, const Addr& to) {
     sockets_[{proto, to}] = std::move(fd);
 }
 
+// The program has often asked for these addresses as well. If not, everything
+// waits while the relay asks, so that happens once for each name.
+const std::vector<Addr>& Relay::ipv4Of(const std::string& name) {
+    auto [it, first] = four_.try_emplace(name);
+    if (auto& seen = run_.lookups[name].a; !seen.empty()) {
+        it->second.assign(seen.begin(), seen.end());
+    } else if (first && !o_.resolvers.empty()) {
+        if (auto a = dns::ask(o_.resolvers, name, dns::kA))
+            for (auto& x : *a)
+                if (!x.v6) it->second.push_back(x);
+    }
+    return it->second;
+}
+
 std::vector<Addr> Relay::targets(const Addr& to, std::string& name) {
     if (to.scope() == Scope::Loopback) return {to};  // --host-port
     if (to.port == 53) {
@@ -237,12 +251,10 @@ std::vector<Addr> Relay::targets(const Addr& to, std::string& name) {
         }
     if (auto it = o_.connectTo.find(name); it != o_.connectTo.end()) return {it->second};
     std::vector<Addr> out{to};
-    if (to.v6 && !name.empty() && !o_.resolvers.empty())
+    if (to.v6 && !name.empty())
         // Build machines often have no IPv6 of their own. The same name over
         // IPv4 is the next best thing.
-        if (auto a = dns::ask(o_.resolvers, name, dns::kA))
-            for (Addr x : *a)
-                if (!x.v6) x.port = to.port, out.push_back(x);
+        for (Addr x : ipv4Of(name)) x.port = to.port, out.push_back(x);
     return out;
 }
 
