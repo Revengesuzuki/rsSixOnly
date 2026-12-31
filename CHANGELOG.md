@@ -2,22 +2,22 @@
 
 Older versions are described on the [releases page](https://github.com/Revengesuzuki/rsSixOnly/releases) and in [PLAN.md](PLAN.md).
 
-## 3.0.1
+## 0.4.11
 
-An update is recommended for everybody who uses the action or runs rsSixOnly with sudo.
+An update is recommended for everybody, and most of all for those who use the action or run rsSixOnly with sudo.
 
-- On systems where sudo has no search path of its own (`secure_path`), the action could start a program from the search path of the workflow as root. It uses the programs of the system now. The standard machines of GitHub have `secure_path`.
-- The README and the message about missing rights now show the sudo command with whole paths, for the same reason.
+Safety:
 
-The program itself did not start anything from the search path as root in the tests, in any version that was tried (3.0.0 and 3.0.1).
-
-## 3.0.0
-
-The first release that is not a preview. The number says nothing about versions 1 and 2, which never existed. It was chosen so that all 20 projects of the author carry the same version.
-
+- On systems where sudo has no search path of its own (`secure_path`), the action could start a program from the search path of the workflow as root. It uses the programs of the system now. The standard machines of GitHub have `secure_path`. The README and the message about missing rights show the sudo command with whole paths, for the same reason.
 - `--json` no longer overwrites a file that is not an older report. If the name of the file was forgotten, as in `--json ./build.sh`, the program took the script for the report and emptied it.
 - With `sudo`, `--json` gives a report to the caller only if it made the file. The owner of a file that was there before stays the same.
+- Names of programs and files cannot be taken for commands of a workflow any more when the report is printed.
+- A command that asks for very many addresses, ports or names no longer uses up the memory of rsSixOnly. After 100,000 the report says that the rest was not checked.
+
+Fixes:
+
 - The report comes at once after a run with many thousand connections. Before, 16,000 names took 37 seconds.
+- The summary page of a workflow stays below the size that GitHub accepts.
 - The `options` of the action can be on several lines. Before, only the first line was read.
 - A connection could be taken for established too early if its descriptor had the number of one that had just been closed. The relay then did not try the next address.
 - Name servers count towards the limit of 1024 relayed addresses, so a scan of port 53 no longer runs without a limit.

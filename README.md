@@ -125,19 +125,19 @@ A program that tries IPv6 and also IPv4 is not reported, and neither is anything
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
 ```yaml
-- uses: Revengesuzuki/rsSixOnly@v3.0.1
+- uses: Revengesuzuki/rsSixOnly@v0.4.11
   with:
     run: ./run-client.sh
     options: --ignore github.com
 ```
 
-The step fails on exit codes 1 and 2. Findings appear as warnings and on the summary page of the workflow run.
+The permission `contents: read` is enough. The action downloads the program of its release from GitHub, checks the SHA-256 sum and keeps it in the temporary folder of the runner. If that fails, or if you name a branch or a commit instead of a version, it compiles the program there. The step fails on exit codes 1 and 2. Findings appear as warnings and on the summary page of the workflow run.
 
 ## How often is it wrong
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/measured-light.webp"><img align="right" width="110" src="docs/images/art/measured-dark.webp" alt=""></picture>
 
-The last broad measurement used 65 commands: servers, clients and libraries from Debian 13, picked by a sorted list. The right answers came from plain network namespaces and were written down before rsSixOnly saw the commands. It got 63 right and raised no false alarm. It missed one dependency, a UDP port whose number changes, and gave no answer for one command that never stops trying again. Version 3.0.0 gave the same 65 answers. [PLAN.md](PLAN.md) has the rules and the earlier rounds.
+The last broad measurement used 65 commands: servers, clients and libraries from Debian 13, picked by a sorted list. The right answers came from plain network namespaces and were written down before rsSixOnly saw the commands. It got 63 right and raised no false alarm. It missed one dependency, a UDP port whose number changes, and gave no answer for one command that never stops trying again. The code of version 0.4.11 gave the same 65 answers, measured before its last safety fixes. [PLAN.md](PLAN.md) has the rules and the earlier rounds.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
@@ -145,7 +145,9 @@ The last broad measurement used 65 commands: servers, clients and libraries from
 
 Both runs happen in a network of their own. The kernel reports each `connect`, `bind`, `listen` and `send` call to rsSixOnly and then carries it out as usual, so Go programs that bypass the C library are covered too.
 
-DNS questions go to your own resolver. IPv6 connections are passed on to the real destination. If your machine has no IPv6, they go to the IPv4 address of the same name, and a note says that the server itself was not checked.
+DNS questions go to your own resolver. IPv6 connections are passed on to the real destination. If your machine has no IPv6, they go to the IPv4 address of the same name, and a note says that the server itself was not checked. rsSixOnly makes no connections of its own apart from DNS questions about the names that the command looked up.
+
+Under sudo it runs `/usr/bin/id` and `/usr/bin/getent` to find out who you are. Besides those it starts only your command. The addresses, routes, firewall and other settings of the machine stay as they are.
 
 ## Limits
 
