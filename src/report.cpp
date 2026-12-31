@@ -122,7 +122,7 @@ void print(std::ostream& o, const Verdict& v) {
 
 std::string json(const Verdict& v, const std::string& version, const Run* normal, const Run* sixOnly) {
     static const char* results[] = {"no-dependency", "dependency", "could-not-check"};
-    std::string out = "{\n  \"version\": " + quoted(version) + ",\n  \"exit_code\": " + std::to_string(v.code()) +
+    std::string out = std::string(kReportStart) + quoted(version) + ",\n  \"exit_code\": " + std::to_string(v.code()) +
                       ",\n  \"result\": " + quoted(results[v.code()]) + ",\n  \"findings\": [";
     for (size_t i = 0; i < v.findings.size(); ++i) {
         auto& f = v.findings[i];

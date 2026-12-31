@@ -2,6 +2,7 @@
 #include "judge.hpp"
 
 #include <algorithm>
+#include <tuple>
 
 namespace six {
 namespace {
@@ -13,62 +14,87 @@ bool outside(const Addr& a) {
     return s == Scope::External || s == Scope::TestNet;
 }
 
-std::vector<std::string> namesOf(const Run& r, const Addr& a) {
-    std::vector<std::string> out;
-    for (auto& [name, l] : r.lookups)
-        if ((a.v6 ? l.aaaa : l.a).contains(a.host())) out.push_back(name);
-    return out;
-}
+// Finds things in a run by address. A crawler talks to thousands of them, and
+// going through all events for each one would take minutes.
+struct Index {
+    const Run& run;
+    std::map<Addr, std::vector<std::string>> names;
+    std::map<Addr, std::vector<const Event*>> out;
+    // IPv6 addresses that no name led to, by program, protocol and port, and
+    // whether anything was sent there.
+    std::map<std::tuple<std::string, Proto, uint16_t>, bool> fixed6;
 
-// Did the program try IPv6 for this name with the same protocol? A UDP connect
-// sends nothing: resolvers use it to sort addresses, so it only counts against
-// another UDP connect.
-bool triedIpv6(const Run& r, const std::string& name, const Event& v4) {
-    auto it = r.lookups.find(name);
-    if (it == r.lookups.end()) return false;
-    for (auto& [e, n] : r.events)
-        if (outbound(e) && e.addr.v6 && e.proto == v4.proto && it->second.aaaa.contains(e.addr.host()) &&
-            (e.proto != Proto::Udp || e.act == Act::Send || v4.act == Act::Connect))
-            return true;
-    return false;
-}
+    explicit Index(const Run& r) : run(r) {
+        for (auto& [name, l] : r.lookups) {
+            for (auto& a : l.a) names[a].push_back(name);
+            for (auto& a : l.aaaa) names[a].push_back(name);
+        }
+        for (auto& [e, n] : r.events) {
+            if (!outbound(e)) continue;
+            out[e.addr.host()].push_back(&e);
+            if (e.addr.v6 && outside(e.addr) && namesOf(e.addr).empty()) fixed6[{e.who, e.proto, e.addr.port}] |= e.act == Act::Send;
+        }
+    }
 
-// Resolvers also run those address checks when a name has several IPv4 addresses
-// and the program goes on over TCP.
-bool addressCheck(const Run& r, const std::string& name, const Event& e) {
-    if (e.proto != Proto::Udp || e.act != Act::Connect) return false;
-    auto it = r.lookups.find(name);
-    return it != r.lookups.end() && std::ranges::any_of(r.events, [&](auto& p) {
-        return p.first.act == Act::Connect && p.first.proto == Proto::Tcp && p.first.addr.port == e.addr.port &&
-               (it->second.a.contains(p.first.addr.host()) || it->second.aaaa.contains(p.first.addr.host()));
-    });
-}
+    const std::vector<std::string>& namesOf(const Addr& a) const {
+        static const std::vector<std::string> nobody;
+        auto it = names.find(a.host());
+        return it == names.end() ? nobody : it->second;
+    }
 
-bool touched(const Run& r, const std::string& name) {
-    auto it = r.lookups.find(name);
-    if (it == r.lookups.end()) return false;
-    for (auto& [e, n] : r.events)
-        if (outbound(e) && (it->second.a.contains(e.addr.host()) || it->second.aaaa.contains(e.addr.host()))) return true;
-    return false;
-}
+    // Whether an event at one of the name's addresses fits.
+    template <class F> bool any(const std::string& name, bool four, F fits) const {
+        auto it = run.lookups.find(name);
+        if (it == run.lookups.end()) return false;
+        auto at = [&](const Addr& a) {
+            auto e = out.find(a);
+            return e != out.end() && std::ranges::any_of(e->second, [&](const Event* p) { return fits(*p); });
+        };
+        return (four && std::ranges::any_of(it->second.a, at)) || std::ranges::any_of(it->second.aaaa, at);
+    }
 
-// A program can also carry both kinds of address with it, as a DNS server does
-// with the root servers.
-bool alsoFixedIpv6(const Run& r, const Event& v4) {
-    return std::ranges::any_of(r.events, [&](auto& p) {
-        auto& e = p.first;
-        return outbound(e) && e.addr.v6 && outside(e.addr) && e.who == v4.who && e.proto == v4.proto && e.addr.port == v4.addr.port &&
-               (e.proto != Proto::Udp || e.act == Act::Send || v4.act == Act::Connect) && namesOf(r, e.addr).empty();
-    });
-}
+    // Did the program try IPv6 for this name with the same protocol? A UDP connect
+    // sends nothing: resolvers use it to sort addresses, so it only counts against
+    // another UDP connect.
+    bool triedIpv6(const std::string& name, const Event& v4) const {
+        return any(name, false, [&](const Event& e) { return e.proto == v4.proto && (e.proto != Proto::Udp || e.act == Act::Send || v4.act == Act::Connect); });
+    }
+
+    // Resolvers also run those address checks when a name has several IPv4 addresses
+    // and the program goes on over TCP.
+    bool addressCheck(const std::string& name, const Event& v4) const {
+        return v4.proto == Proto::Udp && v4.act == Act::Connect &&
+               any(name, true, [&](const Event& e) { return e.act == Act::Connect && e.proto == Proto::Tcp && e.addr.port == v4.addr.port; });
+    }
+
+    bool touched(const std::string& name) const {
+        return any(name, true, [](const Event&) { return true; });
+    }
+
+    bool touched(const Addr& a) const {
+        auto it = out.find(a.host());
+        return it != out.end() && std::ranges::any_of(it->second, [&](const Event* e) { return e->addr == a; });
+    }
+
+    // A program can also carry both kinds of address with it, as a DNS server does
+    // with the root servers.
+    bool alsoFixedIpv6(const Event& v4) const {
+        auto it = fixed6.find({v4.who, v4.proto, v4.addr.port});
+        return it != fixed6.end() && (v4.proto != Proto::Udp || it->second || v4.act == Act::Connect);
+    }
+};
 
 struct Judge {
     const Context& ctx;
     const Run* normal;
+    const Index& six;
+    const Index* full;  // of the normal run
     Verdict v;
     std::set<std::string> notes;
     std::set<Addr> quietUdp;  // connected to, but never sent to
     std::set<std::string> unchecked;
+
+    std::map<std::tuple<Kind, std::string, Proto, std::string>, size_t> added;
 
     mutable bool hidSome = false;
 
@@ -84,25 +110,29 @@ struct Judge {
     bool sendsNothing(const Event& e, const std::vector<std::string>& names) const {
         if (e.proto != Proto::Udp || e.act != Act::Connect) return false;
         if (!normal) return names.empty();
-        return std::ranges::none_of(normal->udpArrived, [&](const Addr& a) {
-            if (a == e.addr) return true;
-            auto also = namesOf(*normal, a);
-            return a.port == e.addr.port && std::ranges::any_of(also, [&](auto& s) { return std::ranges::find(names, s) != names.end(); });
+        auto arrived = [&](Addr a) {
+            a.port = e.addr.port;
+            return normal->udpArrived.contains(a);
+        };
+        return !arrived(e.addr) && std::ranges::none_of(names, [&](auto& name) {
+            auto it = normal->lookups.find(name);
+            return it != normal->lookups.end() && (std::ranges::any_of(it->second.a, arrived) || std::ranges::any_of(it->second.aaaa, arrived));
         });
     }
 
     void add(Kind k, std::string target, const Event& e, std::string why, int n) {
-        for (auto& f : v.findings)
-            if (f.kind == k && f.target == target && f.proto == e.proto && f.who == e.who) {
-                f.count += n;
-                return;
-            }
+        auto [it, first] = added.try_emplace({k, target, e.proto, e.who}, v.findings.size());
+        if (!first) {
+            v.findings[it->second].count += n;
+            return;
+        }
         v.findings.push_back({k, std::move(target), e.proto, e.who, std::move(why), n});
     }
 
-    void contact(const Run& r, const Event& e, int n, bool fromNormal) {
+    void contact(const Event& e, int n, bool fromNormal) {
+        const Index& r = fromNormal ? *full : six;
         std::string tail = fromNormal ? " Seen in the normal run; without IPv4 the program never got to this address." : "";
-        auto names = namesOf(r, e.addr);
+        auto& names = r.namesOf(e.addr);
         bool silent = sendsNothing(e, names);
         if (silent && !names.empty()) return;
         if (names.empty()) {
@@ -115,7 +145,7 @@ struct Judge {
                 notes.insert(e.addr.text() + " belongs to a block that no real network uses, not counted.");
                 return;
             }
-            if (alsoFixedIpv6(r, e)) return;
+            if (r.alsoFixedIpv6(e)) return;
             auto h = ctx.hostsFile.find(e.addr.host());
             add(Kind::Literal, e.addr.port ? e.addr.text() : e.addr.ipText(), e,
                 (h != ctx.hostsFile.end() ? "The address comes from /etc/hosts (" + h->second + ")."
@@ -123,12 +153,12 @@ struct Judge {
             return;
         }
         for (auto& name : names)
-            if (ignored(name, e.addr.port) || triedIpv6(r, name, e) || addressCheck(r, name, e)) return;
+            if (ignored(name, e.addr.port) || r.triedIpv6(name, e) || r.addressCheck(name, e)) return;
         auto& name = names.front();
         for (size_t i = 1; i < names.size() && i < 4; ++i)
             tail += (i == 1 ? " The address also belongs to " : ", ") + names[i];
         if (names.size() > 1) tail += names.size() > 4 ? " and others." : ".";
-        auto& l = r.lookups.at(name);
+        auto& l = r.run.lookups.at(name);
         std::string target = e.addr.port ? name + ":" + std::to_string(e.addr.port) : name;
         Known k;
         if (auto it = ctx.known.find(name); it != ctx.known.end()) k = it->second;
@@ -149,7 +179,7 @@ struct Judge {
 
     void refused(const Run& r, const Event& e, int n) {
         if (e.proto != Proto::Tcp || !r.refused6.contains(e.addr)) return;
-        auto names = namesOf(r, e.addr);
+        auto& names = six.namesOf(e.addr);
         std::string name = names.empty() ? e.addr.ipText() : names.front();
         if (!ignored(name, e.addr.port))
             add(Kind::Refused, name + ":" + std::to_string(e.addr.port), e,
@@ -191,7 +221,7 @@ struct Judge {
         const Run& run = again || !normal ? r : *normal;
         for (auto& [e, n] : run.events) {
             if (!other(e)) continue;
-            if (unexplained && !e.addr.v6) contact(run, e, n, !again);
+            if (unexplained && !e.addr.v6) contact(e, n, !again && normal);
             else notes.insert(e.who + " sent packets without TCP or UDP, as ping does. Those are not checked.");
         }
     }
@@ -375,7 +405,9 @@ std::set<std::string> namesToCheck(const Run* normal, const Run& sixOnly) {
 }
 
 Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* spare, const Run* kept, const Run* again) {
-    Judge j{ctx, normal, {}, {}, {}, {}};
+    const Index six(r);
+    const auto usual = normal ? std::make_optional<Index>(*normal) : std::nullopt;
+    Judge j{ctx, normal, six, usual ? &*usual : nullptr, {}, {}, {}, {}, {}};
     if (!r.started) {
         j.v.unchecked.push_back("The command could not be started.");
         return std::move(j.v);
@@ -393,16 +425,15 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* sp
             j.v.seen6 += e.proto == Proto::Udp && e.act == Act::Connect && !r.udpArrived.contains(e.addr) ? 0 : n,
                 j.refused(r, e, n);
         else
-            j.contact(r, e, n, false);
+            j.contact(e, n, false);
     }
     if (normal)
         for (auto& [e, n] : normal->events) {
             if (!outbound(e) || !outside(e.addr) || e.addr.v6 || e.proto == Proto::Other) continue;
-            auto names = namesOf(*normal, e.addr);
+            auto& names = usual->namesOf(e.addr);
             if (j.sendsNothing(e, names)) continue;
-            bool again = names.empty() ? std::ranges::any_of(r.events, [&](auto& p) { return outbound(p.first) && p.first.addr == e.addr; })
-                                       : std::ranges::any_of(names, [&](auto& s) { return touched(r, s); });
-            if (!again) j.contact(*normal, e, n, true);
+            bool again = names.empty() ? six.touched(e.addr) : std::ranges::any_of(names, [&](auto& s) { return six.touched(s); });
+            if (!again) j.contact(e, n, true);
         }
     j.nameServers(r);
     if (!ctx.loopback4) j.withoutLoopback(r);
@@ -431,8 +462,8 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* sp
     for (auto& [name, l] : r.lookups) {
         if (!l.aaaa.empty() || !l.a.empty()) continue;
         auto it = ctx.known.find(name);
-        bool counted = std::ranges::any_of(j.v.findings, [&](auto& f) { return f.target.starts_with(name + ":"); });
-        if (!counted && it != ctx.known.end() && it->second.hasA.value_or(false) && !it->second.hasAaaa.value_or(true))
+        if (it == ctx.known.end() || !it->second.hasA.value_or(false) || it->second.hasAaaa.value_or(true)) continue;
+        if (std::ranges::none_of(j.v.findings, [&](auto& f) { return f.target.starts_with(name + ":"); }))
             j.notes.insert(name + " was looked up and has only an IPv4 address, but no connection to it was seen.");
     }
     j.unchecked.insert(r.blind.begin(), r.blind.end());

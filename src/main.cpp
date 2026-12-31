@@ -218,11 +218,13 @@ public:
     // Opened before the command runs: a wrong path is noticed at once, and an
     // old report cannot be mistaken for a new one.
     void open(const std::string& path) {
-        file_.reset(::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644));
+        file_.reset(::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644));
+        const bool fresh = bool(file_);
+        if (!fresh) file_.reset(::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644));
         if (!file_) throw std::runtime_error("cannot write " + path + ": " + std::strerror(errno));
+        if (!fresh) return empty(path);
         const char *u = std::getenv("SUDO_UID"), *g = std::getenv("SUDO_GID");
-        struct stat st{};
-        if (geteuid() == 0 && u && g && fstat(file_.get(), &st) == 0 && S_ISREG(st.st_mode) &&
+        if (geteuid() == 0 && u && g &&
             fchown(file_.get(), uid_t(std::atoi(u)), gid_t(std::atoi(g))) != 0)
             std::cerr << "rssixonly: " << path << " stays owned by root\n";
     }
@@ -235,6 +237,18 @@ public:
     }
 
 private:
+    // Only an older report is overwritten. If the name of the file is forgotten,
+    // the next word is the command itself.
+    void empty(const std::string& path) {
+        struct stat st{};
+        if (fstat(file_.get(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size == 0) return;
+        std::string start(kReportStart.size(), '\0');
+        std::ifstream(path).read(start.data(), std::streamsize(start.size()));
+        if (start != kReportStart || ftruncate(file_.get(), 0) != 0) {
+            file_.reset();
+            throw std::runtime_error("cannot write " + path + ": it is not a report of rssixonly, so it stays as it is");
+        }
+    }
     static void put(int fd, const std::string& text, const char* what) {
         if (::write(fd, text.data(), text.size()) != ssize_t(text.size())) std::cerr << "rssixonly: could not write " << what << "\n";
     }

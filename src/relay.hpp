@@ -24,7 +24,14 @@ public:
 
 private:
     Fd ep_;
-    std::map<int, std::shared_ptr<std::function<void(uint32_t)>>> f_;
+    // The number tells a descriptor from an earlier one with the same number,
+    // for which events can still be waiting.
+    struct Watch {
+        uint32_t number;
+        std::shared_ptr<std::function<void(uint32_t)>> f;
+    };
+    std::map<int, Watch> f_;
+    uint32_t number_ = 0;
     int handled_ = 0;
 };
 

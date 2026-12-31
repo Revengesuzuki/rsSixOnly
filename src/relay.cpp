@@ -18,15 +18,17 @@ Loop::Loop() : ep_(epoll_create1(EPOLL_CLOEXEC)) {
 void Loop::watch(int fd, uint32_t events, std::function<void(uint32_t)> f) {
     epoll_event e{};
     e.events = events;
-    e.data.fd = fd;
+    e.data.u64 = uint64_t(++number_) << 32 | uint32_t(fd);
     if (epoll_ctl(ep_.get(), EPOLL_CTL_ADD, fd, &e) < 0) failErrno("epoll_ctl");
-    f_[fd] = std::make_shared<std::function<void(uint32_t)>>(std::move(f));
+    f_[fd] = {number_, std::make_shared<std::function<void(uint32_t)>>(std::move(f))};
 }
 
 void Loop::change(int fd, uint32_t events) {
+    auto it = f_.find(fd);
+    if (it == f_.end()) return;
     epoll_event e{};
     e.events = events;
-    e.data.fd = fd;
+    e.data.u64 = uint64_t(it->second.number) << 32 | uint32_t(fd);
     epoll_ctl(ep_.get(), EPOLL_CTL_MOD, fd, &e);
 }
 
@@ -39,9 +41,9 @@ void Loop::turn(int timeoutMs) {
     handled_ = epoll_wait(ep_.get(), e, 32, timeoutMs);
     if (handled_ < 0) handled_ = 0;
     for (int i = 0; i < handled_; ++i) {
-        auto it = f_.find(e[i].data.fd);
-        if (it == f_.end()) continue;  // dropped by an earlier callback
-        auto keep = it->second;
+        auto it = f_.find(int(uint32_t(e[i].data.u64)));
+        if (it == f_.end() || it->second.number != e[i].data.u64 >> 32) continue;  // dropped by an earlier callback
+        auto keep = it->second.f;
         (*keep)(e[i].events);
     }
 }
@@ -197,11 +199,11 @@ void Relay::expect(Proto proto, const Addr& to) {
     if ((s != Scope::External && s != Scope::TestNet) || to.port == 0) return;
     if (!to.v6 && !o_.sandbox.ipv4) return;  // the kernel answers "network is unreachable"
     if (sockets_.contains({proto, to})) return;
-    if (to.port == 53) return openDns(to);
     if (sockets_.size() >= kMaxDestinations) {
         run_.blind.insert("The program contacted more than " + std::to_string(kMaxDestinations) + " addresses, the rest was not relayed.");
         return;
     }
+    if (to.port == 53) return openDns(to);
     Fd fd = box_.outsideSocket(proto == Proto::Tcp ? SOCK_STREAM : SOCK_DGRAM, to);
     if (!fd) {
         run_.relayNotes.insert("The relay could not take connections for " + to.text() + ".");
