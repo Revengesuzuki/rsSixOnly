@@ -2,11 +2,21 @@
 
 **Which of your program's connections die when IPv4 is gone?**
 
-Your machine has IPv4 and so does your CI, so nothing tells you that a client asks only for IPv4 addresses or that a server listens on `0.0.0.0` alone. Someone on an IPv6-only network finds out instead.
+Your machine has IPv4 and so does your CI, so nothing tells you that a client asks only for IPv4 addresses or that a server listens on `0.0.0.0` alone. Someone on an IPv6-only network finds out instead. rsSixOnly is for people who write or run clients, servers and scripts on Linux and want to know that first.
+
+Try it on a client that uses IPv4 only. This downloads one file into the current folder and installs nothing:
+
+```sh
+curl -fLO https://github.com/Revengesuzuki/rsSixOnly/releases/latest/download/rssixonly-linux-x86_64
+chmod +x rssixonly-linux-x86_64
+sudo ./rssixonly-linux-x86_64 -- curl -4 -sS -o /dev/null https://www.google.com/
+```
+
+It ends with the finding `IPv6 address never looked up: www.google.com:443 (tcp)`. `sudo` is only there to build the private network, and `curl` runs as you.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Your program runs normally. Then it runs without IPv4. Connections that die are listed."></picture>
 
-Put `rssixonly --` in front of a command:
+Once it is installed, put `rssixonly --` in front of a command of your own:
 
 ```console
 $ rssixonly -- python3 client.py
@@ -108,7 +118,7 @@ rssixonly --host-port 5432 -- ./run-tests.sh
 
 A program that tries IPv6 and also IPv4 is not reported, and neither is anything on 127.0.0.1, with the exceptions in the table. A finding is a dependency, which is not always a mistake: some libraries document IPv4 as their default. `--ignore NAME` hides a destination and `--ignore :PORT` a port.
 
-`--json FILE` also writes the result to a file, with all findings. An older report is replaced, any other file stays as it is. The terminal shows the first five of one kind for each program.
+`--json FILE` also writes the result to a file, with all findings. An older report is replaced. Any other file that is not empty stays as it is. The terminal shows the first five of one kind for each program.
 
 ## In a workflow
 
@@ -150,6 +160,7 @@ DNS questions go to your own resolver. IPv6 connections are passed on to the rea
 - Names come from `/etc/hosts` and DNS. mDNS and other name services are off.
 - If files from the first run stop the second, let the command clean up after itself.
 - Only code that runs can be checked.
+- If rsSixOnly itself is killed with SIGKILL, a small folder named `/tmp/rssixonly.` plus six random characters stays behind. It holds copies of the lists of hosts and name servers. Delete it by hand when no rsSixOnly is running.
 
 ## License
 

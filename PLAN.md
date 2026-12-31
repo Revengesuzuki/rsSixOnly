@@ -579,6 +579,12 @@ Addresses, routes, settings, mounts and the files in `/tmp` were the same before
 
 The CI also runs on arm64 now, on a machine of GitHub with a real processor (Linux 7.0). The program was compiled there, all tests passed, and the action checked a client on the internet and downloaded the arm64 file of 0.4.10. The step with a database runs on x86-64 only.
 
+### The README, checked again after 3.0.0
+
+The options, exit codes, names of findings, numbers and pictures were compared with the program one by one. One sentence was wrong: `--json` does write to an empty file that is no report. The commands at the top of the README run in the workflow of rsSixOnly-example. The program was also built once more with GCC 11 and 12, without warnings.
+
+rsSixOnly was ended with SIGKILL as root and as a normal user. Each time one folder stayed in `/tmp` and no process. Deleting the folder did no harm to the next run.
+
 ### Tried for 0.4.10
 
 The end-to-end tests ran with the release files on the same seven systems as for 0.4.9, each with its own kernel in an emulated machine: as a normal user (not on Ubuntu 24.04, which does not allow that), under sudo and as root. All of them passed. They also passed on Linux 6.18 with the address and undefined behaviour sanitizers on, and the program builds without warnings with GCC 13 and Clang 18.
