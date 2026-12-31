@@ -541,7 +541,7 @@ The end-to-end tests ran with the release files on the same seven systems as for
 
 One test failed on Ubuntu by chance. It pressed Ctrl-C once more while the last message was being printed, and a terminal then drops what it has not shown yet. The test presses it at the start of each run only.
 
-The CI passed as well, with the steps that use the action on the internet.
+The CI passed as well, with the steps that use the action on the internet. After the release the CI also ran the action as `Revengesuzuki/rsSixOnly@v0.4.10`. It downloaded the program from the release instead of compiling it, and the run passed.
 
 ### Tried for 0.4.9
 
@@ -691,8 +691,7 @@ The DNS parser took three million damaged packets with the address and undefined
 Next, in this order:
 
 1. Try the program on a machine with IPv6 internet access when one is at hand.
-2. Try the release download in the action. That is possible since the repository is public.
-3. From 21 January on, audit and fix only.
+2. From 21 January on, audit and fix only.
 
 Known gaps:
 
@@ -719,6 +718,7 @@ Cloud images of the distributions work as well and bring their own kernel, compi
 3. Run the end-to-end tests with these two files.
 4. Write their SHA-256 sums to `release.sha256` and commit it.
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
+6. Raise the version of the released action in `.github/workflows/ci.yml`.
 
 v0.1.0 to v0.4.10 were made this way from 25 to 31 December 2026 with GCC 13 on Ubuntu 24.04, as pre-releases.
 
