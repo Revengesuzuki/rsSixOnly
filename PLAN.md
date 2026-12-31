@@ -114,6 +114,7 @@ Both false alarms and misses were measured against a second answer that does not
 | 0.4.6 | Servers, clients and libraries from a sorted list | 65 | 0 | 1, and 1 without an answer |
 | 1.0.0 | Clients with `--nat64`, 170 runs | 122 | 0 | 0, but 2 without an answer |
 | 2.0.0 | Clients with `--broken-ipv6` | 118 | 0 | 0, but 2 without an answer |
+| 3.0.0 | Servers with `--same-answers` | 68 | 0 | 0, but 2 without an answer |
 
 The numbers show what the round found before its fixes. The third round started with the program as it was in 0.2.0. The test suites, and commands that had to be corrected first, ran with later builds.
 
@@ -552,6 +553,46 @@ RFC 6556 describes such a test for one application in a laboratory: drop the IPv
 - At first the second answer had one more command that never goes back. The script had sorted two packets of the same millisecond the wrong way round. The list of packets shows that the command copes. This was corrected after rsSixOnly had given its answer.
 - The commands ran on Linux 6.18 in a network of namespaces, not on a real network with broken IPv6.
 
+#### Thirteenth round: `--same-answers`, the design and the rules, written before the code and the measurement
+
+A server can have its port open over both protocols and still treat people with an IPv6 address differently: an allowlist that knows IPv4 only, an address cut at the first colon, a column that is too short for it. None of the runs so far shows that, because rsSixOnly never asked the server anything.
+
+Why this one of the three candidates: passing on UDP would help clients with HTTP/3, but they fall back to TCP, and no miss of the measurements came from it. Naming the line that makes a call needs debug information and works differently for each language. This one finds faults that the program cannot see today.
+
+What the option does:
+
+- The command runs once, on a network with IPv4 and IPv6. Each TCP port that other machines can reach is asked from another machine, over both. The address of that machine is 198.51.100.66 or 2001:db8:51:100::66. Both are reserved for examples, so a server that sorts addresses into public and private ones finds them in the same class.
+- If the server speaks first, its greeting is the answer. Otherwise it gets a GET request for `/` with the name localhost. `--ask URL` asks for something else.
+- The order is IPv4, IPv6, IPv6, IPv4. A counter, a clock, a limit on requests and several workers in turn all change the two IPv4 answers too, and what differs between answers over the same protocol does not count. A difference between the protocols has to show in three such rounds. (Since the measurement: a round without a clear result is repeated, up to six in all.)
+- The address and the port of the asking machine may appear in an answer. They are taken out before the comparison, together with the length and the ETag of the content.
+- Differences are looked for in the outcome (an answer, silence, a closed or a refused connection), the first line, the names and values of the headers and the content.
+- The command is ended when everything has been asked.
+- Exit code 1 for a difference, 0 if at least one port gave the same answers, 2 if no port could be compared or one that was given with `--ask` could not.
+
+The measurement:
+
+- Servers of Ubuntu 24.04 and of PyPI and npm, among them web servers, frameworks, databases, mail and file servers, and small scripts with a fault or a restriction put in on purpose. The list is written down before the first run.
+- The right answer comes from a network without any part of rsSixOnly: a namespace for the server and one for a client, with the same two addresses. curl, or nc for servers that speak first, asks ten times over each protocol, taking turns. The right answer is "different" if a status, a header name or a line is in all ten answers over one protocol and in none over the other, after the addresses are taken out by hand. It is written to a file before rsSixOnly runs.
+- Exit code 1 for a server with the same answers is a false alarm, 0 for one with different answers a miss, 2 no answer. A server that answers neither way there has "could not check" as its right answer.
+- The goal is no false alarm and no miss. Whatever comes out is written down.
+
+#### Thirteenth round: the result
+
+86 commands, 29 of them with a restriction or a fault that depends on the address. The list has the SHA-256 86c924db65e1b5ac… and the right answers 48f7cbe4088e7b87…, both written before rsSixOnly saw a command. The machine was an emulated one with Linux 6.17.
+
+| Right answer | Commands | Right | False alarm | Miss | No answer |
+|---|---|---|---|---|---|
+| the same answers | 47 | 46 | 0 | 0 | 1 |
+| different answers | 21 | 20 | 0 | 0 | 1 |
+| none in the test network | 18 | 10 | 3 | 5 | 0 |
+
+- The last row says more about the test than about rsSixOnly. Most of these servers were not installed, were set up wrongly or needed longer than the test waited, and one sent something that curl does not take. 12 of them were corrected and ran again with new right answers and the fixes below, with 2 new ones and 3 from the points below. Of these 17, 13 were right, one differs on purpose (the next point), and 3 still had no right answer. For one of the 3, a look at the open ports confirmed the finding. The other two did not start in the test network.
+- One right answer hides a mistake of the rules. A limit on requests tells everybody when it ends, and that is another second for each address. By the rules that is a difference, and rsSixOnly reported it. Nobody would call it a fault. Times that are less than an hour apart and headers about limits no longer count.
+- One command without an answer was missing on the machine. The other one refuses the connection before it has read the request, and now and then its answer got lost. A round without a clear result is repeated now, up to six in all, and a difference has to show in three.
+- What the 21 do differently: an allowlist that knows IPv4 only (12), an address taken apart at the dots (5), a column or a check for IPv4 addresses (2), the limit above (1), and one that writes the address in a way that rsSixOnly did not know (1). It knows that one now.
+
+Not tried: servers that speak TLS, which are not asked, and anything with an account or a request other than GET.
+
 #### Reading the source again for 0.4.10
 
 Each of these was tried on a running system before and after the change.
@@ -638,6 +679,10 @@ Every command in it was run on Debian 13, with a small name server and web serve
 - The whole machine was compared before and after 21 runs on Ubuntu 24.04, most of them with `--broken-ipv6`, among them the action. Only the files that the command wrote and the report were new, and both belonged to the caller. rsSixOnly still starts nothing but `id`, `getent` and the command.
 - 32 times the program was ended with a signal during the run with lost packets. No process, network or changed setting stayed.
 - Not tried: a real network with broken IPv6, a machine with IPv6 internet access, and the released arm64 file on a real arm64 machine.
+
+### Programs that do the same, looked for before 3.0.0
+
+Four searches on 31 December 2026. Two public web services ask a website over IPv4 and IPv6 and compare what comes back, and two research projects did so with lists of popular websites. All of them need a server with a public name. A draft of the IETF about testing applications for IPv6 (draft-ietf-v6ops-ipv6-app-testing) says that programs which handle addresses as data have to be tested, for example their allowlists, and names no tool that asks a server both ways. No program was found that does it for a command on one's own machine, so there may be one.
 
 ### Programs that do the same, looked for before 2.0.0
 
@@ -900,6 +945,7 @@ A main version (1.0.0, 2.0.0, 3.0.0) comes out only with a large new feature tha
 | 31 December 2026 | everything up to 0.4.11: command line, tests, GitHub Action, measurements, fixes |
 | 31 December 2026 | 1.0.0: networks with NAT64 and DNS64 |
 | 31 December 2026 | 2.0.0: networks where IPv6 is broken |
-| 7 January 2027 | 3.0.0, with its own feature, tests, audit and test for damage |
+| 31 December 2026 | for 3.0.0: `--same-answers` and `--ask` are written, have unit and end-to-end tests and are measured (thirteenth round) |
+| 7 January 2027 | 3.0.0. Left to do: two clean rounds of the audit in a row, the comparison with the reports of 2.0.0, the tests with signals and for damage, all seven systems, README and CHANGELOG |
 
 Not planned: Windows and macOS.
