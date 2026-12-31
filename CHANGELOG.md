@@ -2,6 +2,15 @@
 
 Older versions are described on the [releases page](https://github.com/Revengesuzuki/rsSixOnly/releases) and in [PLAN.md](PLAN.md).
 
+## 2.0.0
+
+New: networks where IPv6 is there, but its packets get lost. Some programs turn to IPv4 there after a fraction of a second, others wait for two minutes or never try it.
+
+- `--broken-ipv6` runs the command normally and then on such a network. It names each TCP connection that turned to IPv4 only after 10 seconds or longer, or never. Shorter waits are in a note, with their length.
+- The report, the JSON file, the warnings and the summary page of a workflow know the two new findings, "Never goes back to IPv4" and "Goes back to IPv4 late".
+
+This is a separate question, so the run without IPv4 does not take place with the new option. Without it nothing changes, neither the runs nor the report.
+
 ## 1.0.0
 
 New: networks with NAT64 and DNS64. Many IPv6-only networks, those of mobile operators among them, lead to IPv4 servers through a gateway. What fails on a network without any IPv4 can work there.

@@ -39,6 +39,11 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 - **NAT64 is a run of its own, on request.** It answers another question than the run without IPv4, and most people need only one of the two. It is left out if the runs before found nothing, because what works without any IPv4 works with a gateway as well.
 - **A finding counts with NAT64 if the same place comes up again in that run**, whatever the kind. A program that uses only the first address fails for a name without an AAAA record in both networks, for two different reasons, and the report gives both.
 - **The gateway drops private addresses**, as RFC 6052 demands for its prefix. The blocks for examples pass, because the tests need them and no real network has them.
+- **`--broken-ipv6` is a question of its own.** Its two runs are the normal one and one where IPv6 is there but its packets get lost. The run without IPv4 is left out, because a program can be good at one and bad at the other, and an exit code can speak about only one of the two.
+- **The packets get lost one step away from the program**, in the outer network namespace of rsSixOnly. A route that throws them away inside the namespace of the command would answer `connect` with an error at once, and that is the harmless case. The name servers still answer over IPv6, so the lookup is not what takes the time.
+- **Waiting 10 seconds is a finding.** RFC 8305 recommends 250 milliseconds, but many programs try the next address after a timeout of 3 or 5 seconds that somebody chose. The limit is there for those that leave it to the system, which takes about two minutes. Shorter waits are in a note, with their length.
+- **A connection given up within two seconds is no finding if the command works.** The next attempt may take that long by RFC 8305, and the program may have ended for another reason.
+- **A name without an IPv4 address is not the fault of the program.** There is nothing to go back to.
 - **No answer is an answer.** If nothing left the machine, or part of the run could not be watched, the exit code is 2.
 
 ## What gets reported
@@ -55,6 +60,8 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | IPv4 address of this machine needed | fails in both runs without an address, works in the normal run and the one with an address that leads nowhere |
 | Destination refuses IPv6 | the server refused IPv6 and accepted IPv4 |
 | Destination has no IPv6 address | the name has an A record and no AAAA record |
+| Never goes back to IPv4 | with `--broken-ipv6`: a TCP attempt over IPv6 and none over IPv4 after it |
+| Goes back to IPv4 late | with `--broken-ipv6`: 10 seconds or more between the two |
 
 ## Parts
 
@@ -67,9 +74,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 31 December 2026, version 1.0.0
+## State on 31 December 2026, version 2.0.0
 
-Working: all runs, the relay for TCP and DNS, all ten findings, `--nat64`, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 1.0.0" and on arm64, both on real machines of GitHub and in an emulator, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
+Working: all runs, the relay for TCP and DNS, all twelve findings, `--nat64`, `--broken-ipv6`, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 2.0.0" and on arm64, both on real machines of GitHub and in an emulator, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
 ### Not tried: a machine with IPv6 internet access
 
@@ -106,6 +113,7 @@ Both false alarms and misses were measured against a second answer that does not
 | 0.4.5 | New servers for other machines | 47 | 0 | 0, but 1 without an answer |
 | 0.4.6 | Servers, clients and libraries from a sorted list | 65 | 0 | 1, and 1 without an answer |
 | 1.0.0 | Clients with `--nat64`, 170 runs | 122 | 0 | 0, but 2 without an answer |
+| 2.0.0 | Clients with `--broken-ipv6` | 118 | 0 | 0, but 2 without an answer |
 
 The numbers show what the round found before its fixes. The third round started with the program as it was in 0.2.0. The test suites, and commands that had to be corrected first, ran with later builds.
 
@@ -498,7 +506,7 @@ What the network of `--nat64` does was taken from three documents:
 
 The second answer comes from a network without any part of rsSixOnly: a namespace that has only IPv6, a BIND name server with `dns64`, and the gateway tayga between it and a server with one IPv4 and one IPv6 address. The server writes down who arrives.
 
-- Which commands: 134 client commands of Ubuntu 24.04 and Debian packages, in alphabetical order, written down before the first run. They were chosen by hand from the clients that take a host name, so that many languages and libraries are among them.
+- Which commands: 134 client commands of Ubuntu 24.04 packages, some of them short scripts, in alphabetical order, written down before the first run. They were chosen by hand from the clients that take a host name, so that many languages and libraries are among them.
 - Each runs with a name that has only an IPv4 address. Every fifth one also runs with a name that has both and with the IPv4 address itself.
 - First each command runs on a network with IPv4 and IPv6. If nothing arrives at the server there, the command says nothing and is left out.
 - The right answer is whether anything arrives through the gateway or over IPv6 on the real network. This is written to a file before rsSixOnly runs.
@@ -506,7 +514,7 @@ The second answer comes from a network without any part of rsSixOnly: a namespac
 
 #### Eleventh round: the result
 
-186 runs of 134 commands. 16 of them, from 12 commands, brought nothing to the server on the network with both protocols, most of them because a library did not work in the test machine. They were left out as the rules say.
+186 runs of 134 commands. 16 of them, from 12 commands, brought nothing to the server on the network with both protocols: 6 because a library did not work in the test machine, the others because of their settings or the command itself. They were left out as the rules say.
 
 | | `--nat64` | `--nat64-only` |
 |---|---|---|
@@ -518,6 +526,31 @@ The second answer comes from a network without any part of rsSixOnly: a namespac
 - 96 commands reach the server that has only IPv4 through the gateway, and 26 do not. Those 26 take only the first address, ask for the A record alone or open an IPv4 socket.
 - One command without an answer checks a port with packets of its own. It failed without IPv4, no finding said why, and a note said that it works with NAT64. The other one opens a second connection after an answer that the server of the test does not give, so the run with NAT64 did not show that one.
 - The commands ran on Linux 6.18. Nothing was measured on the network of an operator.
+
+#### Twelfth round: `--broken-ipv6`, the rules, written before the measurement
+
+RFC 6556 describes such a test for one application in a laboratory: drop the IPv6 packets on the way and take the time until the application is connected. RFC 8305 says how long a program should wait before it tries the next address: 250 milliseconds are recommended, and two seconds are the most.
+
+- Which commands: the 134 of the eleventh round, with the Python that the libraries of Ubuntu are made for, each with a name that has one IPv4 and one IPv6 address.
+- The right answer comes from a network without any part of rsSixOnly. A namespace with both protocols is joined to the server by a router, and the router drops all IPv6 packets to the server without an answer. A program that reads the packets on that link writes down when a TCP connection attempt leaves over IPv6 and when one leaves over IPv4. Each command gets 200 seconds.
+- For each port, the wait lasts from the first IPv6 attempt to the next IPv4 attempt. "Late" is a wait of 10 seconds or longer, "never" is an IPv6 attempt with no IPv4 attempt after it, and everything else copes. The worst port counts. This is written to a file before rsSixOnly runs.
+- A command that sends no TCP packet there says nothing about waiting. It is counted apart, and the only right answer is "could not check".
+- Exit code 1 for a command that copes is a false alarm, and 0 for one that is late or never goes back is a miss. Exit code 2 is no answer. The wait in the report must not differ from the one on the wire by more than a second.
+
+#### Twelfth round: the result
+
+| | commands | right | false alarm | miss | no answer |
+|---|---|---|---|---|---|
+| cope with the loss | 61 | 60 | 0 | 0 | 1 |
+| go back to IPv4 late | 28 | 28 | 0 | 0 | 0 |
+| never go back | 29 | 28 | 0 | 0 | 1 |
+| send no TCP packet | 16 | 16 | 0 | 0 | 0 |
+
+- So 57 of the 118 commands with TCP do not cope. Most of the late ones leave the waiting to the system. Some of the 29 have a timeout of their own, given on the command line, and end with an error after it without having tried IPv4.
+- One command without an answer never ends in this setup, not even in the normal run. The other one tries two ports at the same time and gives up on the second as soon as the first one works.
+- The rule about one second could not be kept. The kernel itself gives up after 133 to 138 seconds, different each time, and 16 of the late waits differed from the one on the wire by more than a second, by four at most. All shorter waits were within a second.
+- At first the second answer had one more command that never goes back. The script had sorted two packets of the same millisecond the wrong way round. The list of packets shows that the command copes. This was corrected after rsSixOnly had given its answer.
+- The commands ran on Linux 6.18 in a network of namespaces, not on a real network with broken IPv6.
 
 #### Reading the source again for 0.4.10
 
@@ -596,9 +629,23 @@ Every command in it was run on Debian 13, with a small name server and web serve
 - A test suite that needs a database on the machine got an answer that did not say how to let it in. Now a note names `--host-port`.
 - With `--ignore`, the report said that no IPv4 use was seen that explains the failure, although it had just left one out. Now it says that this may be the reason.
 
+### Tried for 2.0.0
+
+- The end-to-end tests with the released file passed on Fedora 32 and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04, on Debian 13 for arm64 in an emulator, and on Linux 6.18. Each time as a normal user, under sudo and as root, except that Ubuntu lets no normal user create a network and that sudo was not tried on Linux 6.18. The machine with Fedora 45 did not finish starting twice, before any test ran. It started with another processor setting of the emulator.
+- 1.0.0 and 2.0.0 ran the 186 commands of the eleventh round without the new option. 184 reports were the same. The other two commands were repeated three times with each version. One of them keeps a list of names between runs, and its first report differed from the later ones with 1.0.0 alone. The other one sent 3 packets instead of 4 before it was stopped, and in the repetition 4 with both.
+- Two rounds of the audit, 194 cases each with the sanitizers on, came out clean. New are 3000 connections, a program that calls `connect` in a loop, broken name servers and rubbish over UDP, all with lost IPv6 packets.
+- The comparison of attempts, the list of sockets and the parser took 40,000 random runs and 800,000 damaged packets.
+- The whole machine was compared before and after 21 runs on Ubuntu 24.04, most of them with `--broken-ipv6`, among them the action. Only the files that the command wrote and the report were new, and both belonged to the caller. rsSixOnly still starts nothing but `id`, `getent` and the command.
+- 32 times the program was ended with a signal during the run with lost packets. No process, network or changed setting stayed.
+- Not tried: a real network with broken IPv6, a machine with IPv6 internet access, and the released arm64 file on a real arm64 machine.
+
+### Programs that do the same, looked for before 2.0.0
+
+There are a web page and a laboratory setup that measure how browsers and a few known clients turn to IPv4, and RFC 6556 describes the test. No program was found that runs any command on such a network and names the connection and the program. Two searches on 31 December 2026, so there may be one.
+
 ### Tried for 1.0.0
 
-- The end-to-end tests with the released file passed on Fedora 32 and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04 (there under sudo and as root only), on Debian 13 for arm64 in an emulator, and on Linux 6.18. Each time as a normal user, under sudo and as root, except where noted.
+- The end-to-end tests with the released file passed on Fedora 32 and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04 (there under sudo and as root only), on Debian 13 for arm64 in an emulator, and on Linux 6.18 (there as root and as a normal user, not under sudo). Each time as a normal user, under sudo and as root, except where noted.
 - 0.4.11 and 1.0.0 ran the 186 commands of the eleventh round without the new options. 185 reports were the same. The other command keeps a list of names between runs, and with 0.4.11 alone its first and second report differed in the same way.
 - Two rounds of the audit, 168 cases each with the sanitizers on, came out clean. New are name servers that send rubbish to the DNS64 part, rubbish from the program over UDP and TCP, and 1500 random addresses behind the gateway.
 - The DNS parser and the comparison of the two verdicts took 1.6 million damaged packets and 80,000 random runs.
@@ -809,13 +856,14 @@ The DNS parser took three million damaged packets with the address and undefined
 Next, in this order:
 
 1. Try the program on a machine with IPv6 internet access when one is at hand.
-2. Version 2.0.0, candidate: a network that has IPv6 but loses its packets. Many programs wait for minutes there or never go back to IPv4. A run would drop IPv6 packets inside the network of rsSixOnly alone and say which connections never came back to IPv4 and how long the others took.
-3. Version 3.0.0, candidate: ask a running server from an IPv4 and an IPv6 address and report answers that differ. First find out whether a program does this already.
+2. Version 3.0.0, candidate: ask a running server from an IPv4 and an IPv6 address and report answers that differ. First find out whether a program does this already.
 
 Other candidates: passing UDP on, so that HTTP/3 works in the run, and naming the line of the program that made the call.
 
 Known gaps:
 
+- With `--broken-ipv6`, the attempts of one program to reach one port of one name are looked at together. If it has several connections there at the same time, and only one of them hangs, the IPv4 attempts of the others can hide that. The note about the time that the command took still shows it.
+- `--broken-ipv6` looks at TCP only. UDP over IPv6 gets lost as well, but no wait is reported for it. It also loses all packets from the first one on. A connection that opens and then stops, as with a wrong packet size on the way, is not tried.
 - 127.0.0.1 through `AI_ADDRCONFIG` is reported only if the command fails because of it.
 - If the first thread of a program has ended and the others go on, their sockets cannot be inspected before Linux 6.9. The answer is then "could not check".
 - Ping and other packets without TCP or UDP get a note, unless the command fails without them.
@@ -841,7 +889,7 @@ Cloud images of the distributions work as well and bring their own kernel, compi
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 6. Raise the version of the released action in `.github/workflows/ci.yml`.
 
-v0.1.0 to v0.4.11 were made this way from 25 to 31 December 2026 with GCC 13 on Ubuntu 24.04.
+v0.1.0 to v2.0.0 were made this way from 25 to 31 December 2026 with GCC 13 on Ubuntu 24.04.
 
 ## Schedule
 
@@ -851,6 +899,7 @@ A main version (1.0.0, 2.0.0, 3.0.0) comes out only with a large new feature tha
 |---|---|
 | 31 December 2026 | everything up to 0.4.11: command line, tests, GitHub Action, measurements, fixes |
 | 31 December 2026 | 1.0.0: networks with NAT64 and DNS64 |
-| 7 January 2027 | 2.0.0 and 3.0.0, each with its own feature, tests, audit and test for damage |
+| 31 December 2026 | 2.0.0: networks where IPv6 is broken |
+| 7 January 2027 | 3.0.0, with its own feature, tests, audit and test for damage |
 
 Not planned: Windows and macOS.

@@ -111,6 +111,25 @@ rssixonly: 2 IPv4 dependencies, 1 with NAT64
 
 If the runs so far found something or gave no clear answer, the command runs once more, on a network of this kind. rsSixOnly builds the network itself, so you need neither a gateway nor IPv6 of your own. If this is the only kind of network you care about, use `--nat64-only`. The second run then takes place there, and the exit code speaks about it alone.
 
+## Networks where IPv6 is broken
+
+Sometimes a machine has IPv6, and the packets get lost on the way. A browser notices nothing, because it turns to IPv4 after a fraction of a second. Other programs wait for two minutes, or never try IPv4 at all. `--broken-ipv6` builds such a network and shows what yours does:
+
+```console
+$ rssixonly --broken-ipv6 -- python3 client.py
+...
+Goes back to IPv4 late: api.example.com:443 (tcp)
+    python3.13 client.py
+    It tried 2001:db8:5::7 and turned to IPv4 after 137 seconds.
+note: The command itself ended as in the normal run.
+note: The command took 137 seconds instead of 0.1 seconds.
+rssixonly: 1 connection does not cope with lost IPv6 packets
+```
+
+The command runs normally and then where both protocols are there, but no IPv6 packet arrives anywhere. A wait of 10 seconds or longer is a finding, and so is a connection that never turns to IPv4. Shorter waits are in a note. This is a separate question, so the run without IPv4 is left out.
+
+The second run takes up to three minutes, plus twice the time of the normal one. `--for 15` ends each run after 15 seconds, which is enough to find a wait of 10. Your own machine needs no IPv6 for this. The packets get lost only inside the network that rsSixOnly makes for the command.
+
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
 ## Exit codes
@@ -120,6 +139,8 @@ If the runs so far found something or gave no clear answer, the command runs onc
 | 0 | outside connections or open ports were seen, and none depends on IPv4 (with `--no-loopback4` those inside the machine count too) |
 | 1 | at least one IPv4 dependency |
 | 2 | could not check |
+
+With `--broken-ipv6`, 0 means that no connection waited long, and 1 that at least one did or never went back to IPv4.
 
 ## Findings
 
@@ -135,10 +156,12 @@ If the runs so far found something or gave no clear answer, the command runs onc
 | IPv4 address of this machine needed | The command failed twice without any IPv4 address and worked with one that leads nowhere. Some programs look for an address of their own and accept only IPv4. | `own-ipv4-address-needed` |
 | Destination has no IPv6 address | Not your code, but the connection still dies. | `destination-without-ipv6` |
 | Destination refuses IPv6 | The server accepts connections over IPv4 only. Your machine needs IPv6 of its own to see this. | `destination-refuses-ipv6` |
+| Never goes back to IPv4 | Only with `--broken-ipv6`. The program tried IPv6, got no answer and did not try IPv4. | `no-ipv4-fallback` |
+| Goes back to IPv4 late | Only with `--broken-ipv6`. The program waited 10 seconds or longer before it tried IPv4. | `slow-ipv4-fallback` |
 
 A program that tries IPv6 and also IPv4 is not reported, and neither is anything on 127.0.0.1, with the exceptions in the table. A finding is a dependency, which is not always a mistake: some libraries document IPv4 as their default. `--ignore NAME` hides a destination and `--ignore :PORT` a port.
 
-With `--nat64`, the exit code still counts every finding, and each finding in the JSON report has a field `nat64`: `true` if it is a dependency on such a network too, `false` if not, and `null` if that run did not show it.
+With `--nat64`, the exit code still counts every finding, and each finding in the JSON report has a field `nat64`: `true` if it is a dependency on such a network too, `false` if not, and `null` if that run did not show it. With `--broken-ipv6`, the `result` in the report is `copes`, `does-not-cope` or `could-not-check`.
 
 `--json FILE` also writes the result to a file, with all findings. An older report is replaced. Any other file that is not empty stays as it is. The terminal shows the first five of one kind for each program.
 
@@ -147,13 +170,13 @@ With `--nat64`, the exit code still counts every finding, and each finding in th
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
 ```yaml
-- uses: Revengesuzuki/rsSixOnly@v1.0.0
+- uses: Revengesuzuki/rsSixOnly@v2.0.0
   with:
     run: ./run-client.sh
     options: --ignore github.com
 ```
 
-The permission `contents: read` is enough. The action downloads the program of its release from GitHub, checks the SHA-256 sum and keeps it in the temporary folder of the runner. If that fails, or if you name a branch or a commit instead of a version, it compiles the program there. The step fails on exit codes 1 and 2. Findings appear as warnings and on the summary page of the workflow run.
+The permission `contents: read` is enough. The action downloads the program of its release from GitHub, checks the SHA-256 sum and keeps it in the temporary folder of the runner. If that fails, or if you name a branch or a commit instead of a version, it compiles the program there. The step fails on exit codes 1 and 2. For a second question, such as `options: --broken-ipv6 --for 15`, add a second step. Findings appear as warnings and on the summary page of the workflow run.
 
 ## How often is it wrong
 
@@ -162,6 +185,8 @@ The permission `contents: read` is enough. The action downloads the program of i
 The last broad measurement used 65 commands: servers, clients and libraries from Debian 13, picked by a sorted list. The right answers came from plain network namespaces and were written down before rsSixOnly saw the commands. It got 63 right and raised no false alarm. It missed one dependency, a UDP port whose number changes, and gave no answer for one command that never stops trying again. The code of version 0.4.11 gave the same 65 answers, measured before its last safety fixes. [PLAN.md](PLAN.md) has the rules and the earlier rounds.
 
 `--nat64` was measured with 134 client commands from many languages. The right answers came from a real gateway and a real DNS64 name server and were written down first. 12 of the commands reached no server in this setup, not even with IPv4. The other 122 made 170 runs, some of them with other kinds of address. `--nat64` got 168 right and gave no answer for two, and `--nat64-only` got all 170 right.
+
+`--broken-ipv6` was measured with the same 134 commands. The right answers came from the packets on a network whose router drops IPv6. 118 of the commands use TCP, and 57 of those do not cope: 28 wait for more than ten seconds, and 29 never try IPv4. rsSixOnly got 116 of the 118 right, raised no false alarm and gave no answer for two.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
@@ -183,6 +208,7 @@ Under sudo it runs `/usr/bin/id` and `/usr/bin/getent` to find out who you are. 
 - UDP packets are recorded but not passed on, so HTTP/3 and similar protocols get no answer. The dependency is still found.
 - Ping and other packets without TCP or UDP count only when the command fails without IPv4. The private network answers a ping itself, whether the destination exists or not.
 - The network of `--nat64` uses the prefix `64:ff9b::/96`, which RFC 6052 sets aside for this. Operators can choose another one. A phone, or a computer with 464XLAT, also gets an IPv4 address of its own there. This network does not have that.
+- `--broken-ipv6` looks at TCP connections only. If a program has several connections to the same port of the same server at once and one of them hangs, the others can hide that.
 - `io_uring` is reported to the command as unavailable. 32-bit programs are noticed but not checked.
 - Names come from `/etc/hosts` and DNS. mDNS and other name services are off.
 - If files from the first run stop the second, let the command clean up after itself.

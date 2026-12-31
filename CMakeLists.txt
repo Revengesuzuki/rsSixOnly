@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rsSixOnly VERSION 1.0.0 LANGUAGES CXX)
+project(rsSixOnly VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,7 +14,7 @@ endif()
 option(RSSIXONLY_STATIC "Link the program statically" OFF)
 option(RSSIXONLY_WERROR "Treat warnings as errors" OFF)
 
-add_library(six STATIC src/addr.cpp src/dns.cpp src/judge.cpp src/netlink.cpp src/observer.cpp src/ports.cpp
+add_library(six STATIC src/addr.cpp src/dns.cpp src/judge.cpp src/loss.cpp src/netlink.cpp src/observer.cpp src/ports.cpp
                        src/relay.cpp src/report.cpp src/run.cpp src/sandbox.cpp)
 target_include_directories(six PUBLIC src)
 target_compile_options(six PUBLIC -Wall -Wextra $<$<BOOL:${RSSIXONLY_WERROR}>:-Werror>)
