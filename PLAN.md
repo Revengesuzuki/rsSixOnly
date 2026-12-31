@@ -64,9 +64,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `relay` | answers DNS, passes TCP on to the real destination |
 | `judge` | decides what counts, without touching the system |
 
-## State on 27 December 2026, version 0.4.9
+## State on 31 December 2026, version 0.4.10
 
-Working: both runs, the relay for TCP and DNS, all ten findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 0.4.9" and on an emulated arm64 machine, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
+Working: both runs, the relay for TCP and DNS, all ten findings, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 0.4.10" and on an emulated arm64 machine, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
 ### Not tried: a machine with IPv6 internet access
 
@@ -465,7 +465,7 @@ The goal: no false alarm, no miss, and "could not check" only where it is right.
 
 The first run does not count. The bridge of the lab changed its hardware address whenever a machine came or went, and a few packets in a hundred were lost. With that repaired, the right answers were measured again, still in plain namespaces, and rsSixOnly ran again. By then it had seen the commands once. The new right answers differ from the table above in 12 combinations, all of them about whether a command works there at all: n06 and n07 work on r07, n19 works on r01, r03, r15 and r19, n15 works sometimes on r08, r11, r13 and r16 and always on r02, and n04 works sometimes on r11. That leaves 63 combinations that fail and 6 that vary. The SHA-256 is now `f4095247d58e13fab7d45529f048e7b1dd0126ec1d56874f7e25509d9cf3f51f`.
 
-| | 0.4.9 | with the fixes below |
+| Machine with both protocols | 0.4.9 | with the fixes below |
 |---|---|---|
 | Right | 374 | 420 |
 | False alarm | 18 | 0 |
@@ -481,6 +481,18 @@ The first run does not count. The bridge of the lab changed its hardware address
 - **Silence over TCP** costs one second instead of four, as over UDP.
 
 The fixes were made after looking at the wrong answers, so the second column shows that they work and is no new measurement. Each of the first four has a test that fails with 0.4.9.
+
+The commands then ran once more on machines without IPv6, where the relay takes the IPv4 address of the same name. One answer was missing: n08 on r05, with a name server that takes 3 seconds. The relay asked for the IPv4 address itself, gave up too early and held up everything else meanwhile. It now takes the address that the program has already asked for, asks once for each name otherwise, and waits up to 5 seconds if nobody is faster. After that all 420 were right on both kinds of machine.
+
+#### Reading the source again for 0.4.10
+
+Each of these was tried on a running system before and after the change.
+
+- `options no-aaaa` in `/etc/resolv.conf` keeps the C library from asking for IPv6 addresses. The run kept that option, so a program without fault was reported. It is left out now.
+- On a machine started with `ipv6.disable_ipv6=1` every new network has IPv6 switched off, and the answer was "could not check". The private network switches it on for itself.
+- With a full `/tmp` the lists of name servers and hosts were empty, and nobody noticed. The program ends with a message now.
+- `--ignore` and `--connect-to` compared names letter by letter, so `Example.com` never matched.
+- Of the packets that a program hands over in one `sendmmsg` call, only the first 64 were looked at. The kernel takes up to 1024.
 
 #### Small changes to the code, to see whether a test notices
 
@@ -522,6 +534,18 @@ Every command in it was run on Debian 13, with a small name server and web serve
 - Ctrl-C did nothing if it came while the network for the command was being built. A server then ran on, and the next Ctrl-C ended everything without a result. A test on a terminal showed it. After the fix, Ctrl-C at 80 different moments in the first 160 milliseconds ended the run each time.
 - A test suite that needs a database on the machine got an answer that did not say how to let it in. Now a note names `--host-port`.
 - With `--ignore`, the report said that no IPv4 use was seen that explains the failure, although it had just left one out. Now it says that this may be the reason.
+
+### Tried for 0.4.10
+
+The end-to-end tests ran with the release files on the same seven systems as for 0.4.9, each with its own kernel in an emulated machine: as a normal user (not on Ubuntu 24.04, which does not allow that), under sudo and as root. All of them passed. They also passed on Linux 6.18 with the address and undefined behaviour sanitizers on, and the program builds without warnings with GCC 13 and Clang 18.
+
+One test failed on Ubuntu by chance. It pressed Ctrl-C once more while the last message was being printed, and a terminal then drops what it has not shown yet. The test presses it at the start of each run only.
+
+0.4.10 is not released. The version waits on the branch `0.4.10`, because the CI has not run for it. What is left to do:
+
+1. Run the CI on the branch, if the run costs nothing.
+2. Merge the branch into `main` and build the two release files. The tests above ran with the files whose sums are in `release.sha256`, and a second build gave the same sums. If they come out the same again, the tests need no repeat.
+3. Tag that commit and publish the two files as a pre-release.
 
 ### Tried for 0.4.9
 
