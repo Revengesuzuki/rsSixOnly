@@ -741,6 +741,26 @@ int main() {
     auto an = annotations(bad1);
     CHECK(an.find("%0A") != std::string::npos && an.find("%25") != std::string::npos && an.find('\n') == an.size() - 1);
 
+    {
+        // GitHub reads commands from every line that a program prints, also after
+        // spaces, and those with ## from the middle of a line.
+        Verdict v;
+        v.findings.push_back({Kind::Literal, "##[error]x.test:1", T, "::error::pwned", "##[debug]why", 1});
+        v.notes.push_back("##[group]n");
+        v.unchecked.push_back("::notice::u\n::error::second");
+        std::ostringstream o;
+        print(o, v);
+        std::istringstream lines(o.str() + json(v, "1", nullptr, nullptr));
+        for (std::string line; std::getline(lines, line);) {
+            CHECK(line.find("##[") == std::string::npos);
+            auto start = line.find_first_not_of(" \t");
+            CHECK(start == std::string::npos || line.compare(start, 2, "::") != 0);
+        }
+        CHECK(json(v, "1", nullptr, nullptr).find("##\\u005berror]x.test:1") != std::string::npos);
+        for (int i = 0; i < 20000; ++i) v.findings.push_back({Kind::Literal, "a", T, "p" + std::to_string(i), "why", 1});
+        CHECK(markdown(v).size() < 1000000);  // GitHub takes no larger summary
+    }
+
     Verdict many;
     for (int i = 0; i < 40; ++i) many.findings.push_back({Kind::Literal, "10.0.0." + std::to_string(i) + ":1", T, "p", "why", 1});
     std::ostringstream shown;

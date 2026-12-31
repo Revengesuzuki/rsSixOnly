@@ -398,6 +398,7 @@ int main(int argc, char** argv) {
         {{"--host-port", "65536"}, {"nothing"}, 2, "needs a port number", "normal run"},
         {{"--connect-to", "x"}, {"nothing"}, 2, "needs NAME=ADDRESS:PORT", "normal run"},
         {{"--dns", "resolver"}, {"nothing"}, 2, "needs an IP address", "normal run"},
+        {{"--x\n::error::y"}, {"nothing"}, 2, "unknown option --x?::error::y", "\n::error"},
         {{"--loop"}, {"nothing"}, 2, "unknown option --loop", "normal run"},
         {{"--version"}, {"nothing"}, 0, "rssixonly ", "normal run"},
         {{"--help"}, {"nothing"}, 0, "exit code:", "rssixonly: "},
