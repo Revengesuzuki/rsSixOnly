@@ -127,7 +127,7 @@ The step fails on exit codes 1 and 2. Findings appear as warnings and on the sum
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/measured-light.webp"><img align="right" width="110" src="docs/images/art/measured-dark.webp" alt=""></picture>
 
-The last measurement used 65 commands: servers, clients and libraries from Debian 13, picked by a sorted list. The right answers came from plain network namespaces and were written down before rsSixOnly saw the commands. It got 63 right and raised no false alarm. It missed one dependency, a UDP port whose number changes, and gave no answer for one command that never stops trying again. [PLAN.md](PLAN.md) has the rules and the earlier rounds.
+The last broad measurement used 65 commands: servers, clients and libraries from Debian 13, picked by a sorted list. The right answers came from plain network namespaces and were written down before rsSixOnly saw the commands. It got 63 right and raised no false alarm. It missed one dependency, a UDP port whose number changes, and gave no answer for one command that never stops trying again. [PLAN.md](PLAN.md) has the rules and the earlier rounds.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 

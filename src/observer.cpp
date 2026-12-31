@@ -170,7 +170,8 @@ void Observer::look(int tid, int nr, const unsigned long long* arg, unsigned arc
             break;
         case SYS_sendmsg:
         case SYS_sendmmsg: {
-            unsigned long long count = nr == SYS_sendmsg ? 1 : std::min<unsigned long long>(arg[2], 64);
+            // The kernel takes no more than 1024 at once.
+            unsigned long long count = nr == SYS_sendmsg ? 1 : std::min<unsigned long long>(arg[2], 1024);
             size_t step = nr == SYS_sendmsg ? sizeof(msghdr) : sizeof(mmsghdr);
             for (unsigned long long i = 0; i < count; ++i) {
                 msghdr m;

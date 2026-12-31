@@ -2,6 +2,18 @@
 
 Older versions are described on the [releases page](https://github.com/Revengesuzuki/rsSixOnly/releases) and in [PLAN.md](PLAN.md).
 
+## 0.4.10
+
+- The run without IPv4 has only the name server with an IPv6 address, as an IPv6-only network does. Before, the second one could not be reached, and a program that gave up because of it was reported or got "could not check".
+- A link-local name server in `/etc/resolv.conf`, such as `fe80::1%eth0`, is used. Before, no name could be looked up if there was no other.
+- The next name server is also asked after an empty answer from one that does not look names up for others, and after a refusal over TCP.
+- On a machine without IPv6 and with a slow name server, connections are passed on that failed before.
+- `options no-aaaa` in `/etc/resolv.conf` no longer leads to a finding.
+- It runs on machines started with `ipv6.disable_ipv6=1`.
+- `--ignore` and `--connect-to` take names in upper case and with a dot at the end.
+- A full `/tmp` is reported. Before, the command ran without name servers.
+- All packets of one `sendmmsg` call are looked at, not only the first 64.
+
 ## 0.4.9
 
 - If a name server of the machine is silent or refuses, the next one is asked, as the system itself does. Before, a command could fail only without IPv4 for that reason, and the answer was "could not check".

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <fcntl.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -73,6 +74,23 @@ int main() {
     auto l = dns::parse(dns::local(dns::question(9, "app.localhost", dns::kAaaa)));
     CHECK(l && l->id == 9 && l->response && l->addresses.size() == 1 && l->addresses[0].ipText() == "::1");
     CHECK(dns::local(q).empty());
+    {
+        auto answer = [](uint8_t flags, uint8_t more, uint8_t answers, uint8_t extra) {
+            return dns::unhelpful(std::vector<uint8_t>{0, 7, flags, more, 0, 1, 0, answers, 0, 0, 0, extra});
+        };
+        CHECK(answer(0x81, 0x82, 0, 0) && answer(0x81, 0x84, 0, 0) && answer(0x81, 0x85, 0, 0));
+        CHECK(!answer(0x81, 0x80, 0, 0) && !answer(0x81, 0x83, 0, 0) && !answer(0x81, 3, 0, 0) && !answer(0x81, 0x81, 0, 0));
+        CHECK(answer(0x81, 0, 0, 0));  // does not look names up for others
+        CHECK(!answer(0x85, 0, 0, 0) && !answer(0x83, 0, 0, 0) && !answer(0x81, 0, 1, 0) && !answer(0x81, 0, 0, 1));
+        CHECK(dns::unhelpful(std::vector<uint8_t>(11, 0x80)));
+    }
+    {
+        auto near = Addr::parse("fe80::1%lo", 53);
+        sockaddr_storage ss;
+        CHECK(near && near->zone == if_nametoindex("lo") && near->to(ss) == sizeof(sockaddr_in6));
+        CHECK(reinterpret_cast<sockaddr_in6&>(ss).sin6_scope_id == near->zone);
+        CHECK(!Addr::parse("fe80::1%nosuch0") && !Addr::parse("fe80::1%") && !Addr::parse("127.0.0.1%lo") && Addr::parse("fe80::1")->zone == 0);
+    }
     l = dns::parse(dns::local(dns::question(9, "4.3.2.1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.e.f.ip6.arpa", 12)));
     CHECK(l && l->response && l->rcode == 3 && l->type == 12);
     CHECK(dns::local(dns::question(9, "1.0.0.127.in-addr.arpa", 12)).empty());
@@ -257,6 +275,11 @@ int main() {
     CHECK(v.code() == 1 && v.findings[0].kind == Kind::NameServer);
     CHECK(judge(nullptr, run({{Act::Send, U, at(kGate4, 53), p}, {Act::Send, U, at(kGate6, 53), p}}), ctx).findings.empty());
     CHECK(judge(&r, run({{Act::Send, U, at(kGate6, 53), p}}), ctx).findings.empty());
+    CHECK(judge(&r, run({}), ctx).findings.size() == 1);  // the run without IPv4 has no such server
+    {
+        auto both = run({{Act::Send, U, at(kGate4, 53), p}, {Act::Send, U, at(kGate6, 53), p}});
+        CHECK(judge(&both, run({}), ctx).findings.empty());
+    }
     // raw packets count when the command fails without them
     normal = run({{Act::Send, Proto::Other, v4, p}});
     CHECK(judge(&normal, normal, ctx).findings.empty());

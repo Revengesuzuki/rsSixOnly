@@ -89,6 +89,13 @@ std::vector<uint8_t> question(uint16_t id, const std::string& name, uint16_t typ
     return q;
 }
 
+bool unhelpful(std::span<const uint8_t> p) {
+    if (p.size() < 12) return true;
+    int rcode = p[3] & 15;
+    bool authority = p[2] & 4, cut = p[2] & 2, looksUp = p[3] & 0x80;
+    return rcode == 2 || rcode == 4 || rcode == 5 || (rcode == 0 && !authority && !cut && !looksUp && u16(p, 6) == 0 && u16(p, 10) == 0);
+}
+
 std::vector<uint8_t> local(std::span<const uint8_t> packet) {
     // Some resolvers leave these questions without an answer for a long time.
     static const char* nameless[] = {".8.e.f.ip6.arpa", ".9.e.f.ip6.arpa", ".a.e.f.ip6.arpa", ".b.e.f.ip6.arpa",
@@ -126,13 +133,14 @@ std::optional<std::vector<Addr>> ask(const std::vector<Addr>& resolvers, const s
         socklen_t len = resolvers[which].to(ss);
         if (!fd || connect(fd.get(), reinterpret_cast<sockaddr*>(&ss), len) < 0 || send(fd.get(), q.data(), q.size(), 0) < 0) continue;
         pollfd pf{fd.get(), POLLIN, 0};
-        while (poll(&pf, 1, 1500) > 0) {
+        // A slow one gets as long as systems give it, once nobody was faster.
+        while (poll(&pf, 1, i < resolvers.size() ? 1500 : 5000) > 0) {
             uint8_t b[4096];
             ssize_t n = recv(fd.get(), b, sizeof b, 0);
             if (n <= 0) break;
             auto m = parse({b, size_t(n)});
             if (!m || !m->response || m->id != id) continue;
-            if ((m->rcode != 0 && m->rcode != 3) || (m->cut && m->addresses.empty())) break;
+            if ((m->rcode != 0 && m->rcode != 3) || unhelpful({b, size_t(n)}) || (m->cut && m->addresses.empty())) break;
             preferred = which;
             return m->addresses;
         }

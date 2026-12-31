@@ -171,13 +171,16 @@ struct Judge {
             notes.insert(e.who + " searched the local network with IPv4 " + how + " only, port " + std::to_string(e.addr.port) + ". Not counted.");
     }
 
-    // The system lists a name server with an IPv6 address first, and one with an
-    // IPv4 address that is silent without IPv4.
+    // The normal run has a name server with an IPv6 address, listed first, and one
+    // with an IPv4 address. Without IPv4 there is only the first one, except when
+    // no normal run takes place.
     void nameServers(const Run& r) {
         auto asked = [&](const Event& e, const char* ip) { return outbound(e) && e.addr == *Addr::parse(ip, 53); };
-        for (auto& [e, n] : r.events)
-            if (asked(e, kGate4) && !ignored(e.addr.ipText(), 53) &&
-                std::ranges::none_of(r.events, [&](auto& p) { return p.first.who == e.who && asked(p.first, kGate6); }))
+        auto askedSix = [&](const Run& run, const Event& e) {
+            return std::ranges::any_of(run.events, [&](auto& p) { return p.first.who == e.who && asked(p.first, kGate6); });
+        };
+        for (auto& [e, n] : (normal ? *normal : r).events)
+            if (asked(e, kGate4) && !ignored(e.addr.ipText(), 53) && !askedSix(r, e) && !(normal && askedSix(*normal, e)))
                 add(Kind::NameServer, "port 53", e, "/etc/resolv.conf also had a name server with an IPv6 address, and the program did not ask it.", n);
     }
 

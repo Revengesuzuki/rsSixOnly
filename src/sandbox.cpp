@@ -199,6 +199,8 @@ struct Caller {
 };
 
 void quietLink() {
+    // A machine that boots with ipv6.disable_ipv6=1 has it off in every new network.
+    put("/proc/sys/net/ipv6/conf/all/disable_ipv6", "0");
     // Without this the link-local address stays unusable for a second.
     put("/proc/sys/net/ipv6/conf/default/accept_dad", "0");
     put("/proc/sys/net/ipv6/conf/default/dad_transmits", "0");
