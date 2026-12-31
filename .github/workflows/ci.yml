@@ -11,12 +11,17 @@ concurrency:
   cancel-in-progress: true
 jobs:
   linux:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.machine }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v6
       - name: Build
         run: |
+          uname -srm
           cmake -S . -B build -DRSSIXONLY_WERROR=ON
           cmake --build build -j "$(nproc)"
       - name: Test
@@ -35,6 +40,7 @@ jobs:
         if: steps.four.outcome != 'failure'
         run: exit 1
       - name: A database on the runner is reachable
+        if: runner.arch == 'X64'  # the other one has none
         run: |
           sudo systemctl start postgresql
           sudo -E "$RUNNER_TEMP/rssixonly/rssixonly" --host-port 5432 --json "$RUNNER_TEMP/r.json" -- \
