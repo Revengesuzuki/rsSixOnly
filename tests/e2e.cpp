@@ -354,8 +354,8 @@ int main(int argc, char** argv) {
         {{"--once", "--for", "1"}, {"polite"}, 0, "cleaned up", ""},
         {{}, {"serve"}, 2, "interrupted", "run without IPv4", {SIGTERM}},
         {{}, {"serve"}, 0, kFine, "failed", {SIGINT, "ready", true}},
-        {{"--for", "3"}, {"wait"}, 2, "could not check", "ready", {SIGINT, "rssixonly: ", false}},  // before the command starts
-        {{"--for", "3"}, {"wait"}, 2, "could not check", "ready", {SIGINT, "rssixonly: ", true}},
+        {{"--for", "3"}, {"wait"}, 2, "could not check", "ready", {SIGINT, "run", false}},  // before the command starts
+        {{"--for", "3"}, {"wait"}, 2, "could not check", "ready", {SIGINT, "run", true}},  // not during the last message, which the terminal would drop
         {{"--once"}, {"serve"}, 0, kFine, "", {SIGINT, "still running"}},  // after ten seconds
         {{"--for", "1"}, {"stubborn"}, 0, kFine, "failed"},
         {{"--for", "3"}, {"hang6"}, 2, "had to be stopped only without IPv4", ""},
