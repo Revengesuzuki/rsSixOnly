@@ -24,6 +24,7 @@ private:
     void look(int pid, int nr, const unsigned long long* args, unsigned arch);
     void record(Act act, int tid, int sock, const Addr& a);
     void count(Event e);
+    void attempt(Attempt t);
     bool gone(int tid, int sock) const;
 
     int fd_;

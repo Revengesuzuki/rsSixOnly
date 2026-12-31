@@ -55,25 +55,29 @@ Run runCommand(const RunOptions& o) {
     int code = -1;
     loop.watch(box.control(), EPOLLIN, [&](uint32_t) { box.readExit(code); });
 
-    auto start = Clock::now(), looked = start, asked = start;
+    run.began = Clock::now();
+    auto start = run.began, looked = start, asked = start;
     int sent = 0;
     while (!box.readExit(code)) {
         loop.turn(100);
         auto now = Clock::now();
-        if (now - looked >= std::chrono::milliseconds(100)) looked = now, lookAtPorts(box.tables(), run);
+        if (now - looked >= std::chrono::milliseconds(100)) looked = now, lookAtPorts(box.tables(), run, run.now());
         relay.tick();
         if (ctrlC && !run.stopped) {
-            run.stopped = true;
+            run.stopped = true, run.stoppedAt = run.now();
             if (early || !isatty(0)) box.signalCommand(SIGINT);  // a terminal has told the command already
         }
         if (o.stopAfter == 0 && !ctrlC && now - start >= std::chrono::seconds(10)) explainWaiting(run);
         bool enough = over || (o.stopAfter > 0 && now - start >= std::chrono::seconds(o.stopAfter));
-        if (enough && sent == 0) box.signalCommand(SIGTERM), sent = 1, asked = now, run.stopped = true;
+        if (enough && sent == 0) {
+            box.signalCommand(SIGTERM), sent = 1, asked = now;
+            if (!run.stopped) run.stopped = true, run.stoppedAt = run.now();
+        }
         if (sent == 1 && now - asked >= std::chrono::seconds(5)) box.signalCommand(SIGKILL), sent = 2;
     }
     running = 0;
     auto ended = Clock::now();
-    if (ctrlC) run.stopped = true;
+    if (ctrlC && !run.stopped) run.stopped = true, run.stoppedAt = run.now();
     loop.drop(box.control());
     // Let calls that are already on their way arrive.
     for (int i = 0; i < 50; ++i) {

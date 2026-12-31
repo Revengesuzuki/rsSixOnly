@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <chrono>
 #include <map>
 #include <optional>
 #include <set>
@@ -35,6 +36,13 @@ struct Seen {
 // A program that never stops contacting new addresses must not use up the memory.
 inline constexpr size_t kMostRemembered = 100000;
 
+// An attempt to connect over TCP, and when it was made, in seconds.
+struct Attempt {
+    double at;
+    std::string who;
+    Addr to;
+};
+
 // Everything one run of the command showed.
 struct Run {
     std::map<Event, int> events;
@@ -43,6 +51,9 @@ struct Run {
     std::map<std::pair<Proto, uint16_t>, Seen> open;
     std::set<Addr> udpArrived;    // destinations that really got a datagram
     std::set<Addr> refused6;      // refused the relay over IPv6, answered over IPv4
+    std::vector<Attempt> attempts;   // in their order
+    std::map<Addr, double> waiting6; // when a connection over IPv6 was last seen without an answer
+    double stoppedAt = 0;            // if stopped, on the same clock
     std::set<std::string> askedOwn;  // programs that asked the kernel for this machine's addresses
     std::set<std::string> blind;  // reasons why part of the run was not observed
     std::set<std::string> relayNotes;
@@ -50,6 +61,8 @@ struct Run {
     bool started = true;          // false: there was no such command
     bool stopped = false;         // ended by --for or Ctrl-C
     double seconds = 0;           // how long the command ran
+    std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+    double now() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(); }
 };
 
 // What the resolver says about a name, asked outside the run.
@@ -57,7 +70,7 @@ struct Known {
     std::optional<bool> hasA, hasAaaa;
 };
 
-enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address, Refused, NameServer, Loopback, NoLoopback, OwnAddress };
+enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address, Refused, NameServer, Loopback, NoLoopback, OwnAddress, NoFallback, SlowFallback };
 
 struct Finding {
     Kind kind;
@@ -78,6 +91,7 @@ struct Verdict {
     std::vector<std::string> unchecked;  // why the answer is "could not check"
     int seen6 = 0;
     bool unexplained = false;            // fails without IPv4, and no finding says why
+    bool loss = false;                   // about a network that loses IPv6 packets
     bool compared = false;               // the findings know about NAT64
     bool recovers = false;               // the same, but works with an IPv4 address that leads nowhere
     int code() const { return !findings.empty() ? 1 : !unchecked.empty() ? 2 : 0; }
@@ -105,6 +119,12 @@ bool worksLike(const Run& normal, const Run& run);
 // Adds to v, from the run without IPv4, what the same showed on a network with
 // NAT64: there is the verdict on that run, and works says how the command ended.
 void compare(Verdict& v, const Verdict& there, const Run& nat64, bool works);
+// The verdict on a run where IPv6 packets got lost. Waiting this long, in seconds,
+// is a finding.
+inline constexpr double kLongWait = 10;
+// Names that led to IPv6 addresses only.
+std::set<std::string> namesWithoutIpv4(const Run& r);
+Verdict judgeLoss(const Run* normal, const Run& lossy, const Context& ctx);
 std::set<std::string> namesToCheck(const Run* normal, const Run& sixOnly);
 const char* title(Kind k);
 

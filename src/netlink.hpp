@@ -13,6 +13,7 @@ void address(const std::string& name, const Addr& a, int prefix);
 void defaultVia(const std::string& name, const Addr& gateway);
 void removeLoopback4();
 void waitForLinkLocal(const std::string& name);  // two seconds at most
+void everythingIsLost6();         // drops all other IPv6 packets without a word
 void everythingIsLocal(bool v6);  // lets this namespace accept connections to any address
 
 }  // namespace six::nl

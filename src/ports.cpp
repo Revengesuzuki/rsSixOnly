@@ -40,7 +40,7 @@ std::optional<Addr> address(const std::string& hex, bool v6) {
 
 }  // namespace
 
-void lookAtPorts(const SocketTables& tables, Run& run) {
+void lookAtPorts(const SocketTables& tables, Run& run, double now) {
     std::set<std::pair<Proto, uint16_t>> open[2], loopback;
     for (size_t i = 0; i < tables.size(); ++i) {
         if (!tables[i]) return;
@@ -52,6 +52,8 @@ void lookAtPorts(const SocketTables& tables, Run& run) {
             std::istringstream in(line);
             std::string number, local, remote, state;
             in >> number >> local >> remote >> state;
+            if (i == 1 && state == "02")  // SYN_SENT
+                if (auto to = address(remote, true); to && (run.waiting6.size() < kMostRemembered || run.waiting6.contains(*to))) run.waiting6[*to] = now;
             if (state != (udp ? "07" : "0A") || !remote.ends_with(":0000")) continue;
             auto a = address(local, i % 2);
             if (!a || !a->port) continue;

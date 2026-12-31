@@ -114,6 +114,16 @@ void Observer::count(Event e) {
     else run_.blind.insert("The program used more than " + std::to_string(kMostRemembered) + " different addresses and ports, the rest was not checked.");
 }
 
+void Observer::attempt(Attempt t) {
+    // Some programs call connect again and again until it is done.
+    if (!run_.attempts.empty()) {
+        auto& last = run_.attempts.back();
+        if (last.to == t.to && last.who == t.who && t.at - last.at < 1) return;
+    }
+    if (run_.attempts.size() < kMostRemembered) run_.attempts.push_back(std::move(t));
+    else run_.blind.insert("The program made more than " + std::to_string(kMostRemembered) + " connections, the rest was not checked.");
+}
+
 void Observer::record(Act act, int tid, int sock, const Addr& given) {
     int tgid = threadGroup(tid);
     Fd fd = borrow(tgid, tid, sock);
@@ -150,6 +160,7 @@ void Observer::record(Act act, int tid, int sock, const Addr& given) {
         if (act == Act::Bind && !outside && (s != Scope::Loopback || proto != Proto::Tcp)) return;
     }
     count({act, proto, a, who(tgid, tid)});
+    if (proto == Proto::Tcp && (act == Act::Connect || act == Act::Send)) attempt({run_.now(), who(tgid, tid), a});
     if (act == Act::Connect || act == Act::Send) onOutbound_(proto, a);
 }
 

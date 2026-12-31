@@ -25,6 +25,8 @@ const char* id(Kind k) {
         case Kind::Loopback: return "loopback-needs-ipv4-address";
         case Kind::NoLoopback: return "loopback-ipv4-needed";
         case Kind::OwnAddress: return "own-ipv4-address-needed";
+        case Kind::NoFallback: return "no-ipv4-fallback";
+        case Kind::SlowFallback: return "slow-ipv4-fallback";
     }
     return "";
 }
@@ -109,8 +111,10 @@ std::string there(const Finding& f) {
 }
 
 std::string headline(const Verdict& v) {
+    if (v.loss && v.code() == 0) return "no long wait for lost IPv6 packets in what this run did";
     if (v.code() == 0) return "no IPv4 dependency in what this run did";
     if (v.code() == 2) return "could not check";
+    if (v.loss) return std::to_string(v.findings.size()) + (v.findings.size() == 1 ? " connection does" : " connections do") + " not cope with lost IPv6 packets";
     std::string out = std::to_string(v.findings.size()) + (v.findings.size() == 1 ? " IPv4 dependency" : " IPv4 dependencies");
     if (v.compared) out += ", " + std::to_string(std::ranges::count_if(v.findings, [](auto& f) { return f.nat64.value_or(false); })) + " with NAT64";
     return out;
@@ -134,7 +138,8 @@ void print(std::ostream& o, const Verdict& v) {
 }
 
 std::string json(const Verdict& v, const std::string& version, const Run* normal, const Run* sixOnly, const Run* nat64) {
-    static const char* results[] = {"no-dependency", "dependency", "could-not-check"};
+    const char* results[] = {"no-dependency", "dependency", "could-not-check"};
+    if (v.loss) results[0] = "copes", results[1] = "does-not-cope";
     std::string out = std::string(kReportStart) + quoted(version) + ",\n  \"exit_code\": " + std::to_string(v.code()) +
                       ",\n  \"result\": " + quoted(results[v.code()]) + ",\n  \"findings\": [";
     for (size_t i = 0; i < v.findings.size(); ++i) {
@@ -147,7 +152,7 @@ std::string json(const Verdict& v, const std::string& version, const Run* normal
     }
     out += v.findings.empty() ? "]" : "\n  ]";
     return out + ",\n  \"unchecked\": " + list(v.unchecked) + ",\n  \"notes\": " + list(v.notes) + ",\n  \"runs\": {\"normal\": " +
-           runJson(normal) + ", \"without_ipv4\": " + runJson(sixOnly) + (v.compared ? ", \"nat64\": " + runJson(nat64) : "") + "}\n}\n";
+           runJson(normal) + (v.loss ? ", \"broken_ipv6\": " : ", \"without_ipv4\": ") + runJson(sixOnly) + (v.compared ? ", \"nat64\": " + runJson(nat64) : "") + "}\n}\n";
 }
 
 std::string markdown(const Verdict& v) {

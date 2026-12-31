@@ -161,6 +161,18 @@ void defaultVia(const std::string& name, const Addr& g) {
     r.send("adding a default route");
 }
 
+void everythingIsLost6() {
+    Request r(RTM_NEWROUTE, NLM_F_CREATE | NLM_F_REPLACE);
+    rtmsg m{};
+    m.rtm_family = AF_INET6;
+    m.rtm_table = RT_TABLE_MAIN;
+    m.rtm_protocol = RTPROT_STATIC;
+    m.rtm_scope = RT_SCOPE_UNIVERSE;
+    m.rtm_type = RTN_BLACKHOLE;
+    r.body(m);
+    r.send("adding a route that leads nowhere");
+}
+
 void everythingIsLocal(bool v6) {
     Request r(RTM_NEWROUTE, NLM_F_CREATE | NLM_F_REPLACE);
     rtmsg m{};

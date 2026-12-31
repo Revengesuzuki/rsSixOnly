@@ -239,6 +239,7 @@ void Relay::failDns(const Question& q) {
 void Relay::expect(Proto proto, const Addr& to) {
     auto s = to.scope();
     if ((s != Scope::External && s != Scope::TestNet) || to.port == 0) return;
+    if (to.v6 && o_.sandbox.lossy6) return;  // that is the point
     if (!to.v6 && !o_.sandbox.ipv4) return;  // the kernel answers "network is unreachable"
     if (sockets_.contains({proto, to})) return;
     if (sockets_.size() >= kMaxDestinations) {

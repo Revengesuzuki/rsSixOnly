@@ -21,6 +21,7 @@ public:
         std::vector<std::string> command;
         bool ipv4 = false;       // normal run: IPv4 works too
         bool loopback4 = true;   // keep 127.0.0.1
+        bool lossy6 = false;     // IPv6 packets that leave the private link get lost
         bool spare4 = false;     // an IPv4 address that leads nowhere
         std::string resolvConf, nsswitch, hosts;  // files mounted over the system's own
         std::vector<Addr> hostPorts;  // loopback addresses to listen on for the relay

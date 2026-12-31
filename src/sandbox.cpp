@@ -401,7 +401,7 @@ void reapLeftovers() {
         nl::address("out0", *Addr::parse(kGate6), 64);
         if (o.ipv4) nl::address("out0", *Addr::parse(kGate4), 24);
         nl::up("out0");
-        nl::everythingIsLocal(true);
+        o.lossy6 ? nl::everythingIsLost6() : nl::everythingIsLocal(true);
         if (o.ipv4) nl::everythingIsLocal(false);
         if (write(go[1], &b, 1) != 1) _exit(125);
 

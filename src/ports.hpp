@@ -12,7 +12,8 @@ namespace six {
 using SocketTables = std::array<Fd, 4>;
 inline constexpr const char* kTableNames[] = {"tcp", "tcp6", "udp", "udp6"};
 
-// Looks once which ports are open and adds the answer to run.open.
-void lookAtPorts(const SocketTables& tables, Run& run);
+// Looks once which ports are open and adds the answer to run.open. Also notes, with
+// the time, where a connection over IPv6 still waits for an answer.
+void lookAtPorts(const SocketTables& tables, Run& run, double now);
 
 }  // namespace six

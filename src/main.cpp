@@ -35,6 +35,8 @@ options:
                        NAT64 and DNS64, as mobile operators have, and say for
                        each finding whether it counts there
   --nat64-only         check for such a network alone
+  --broken-ipv6        ask something else: whether the command goes back to IPv4,
+                       and how fast, where IPv6 packets get lost on the way
   --no-loopback4       remove 127.0.0.1 in the second run too, and report what
                        needed it
   --ignore WHAT        do not report a name, an address or a :port (repeatable)
@@ -47,7 +49,8 @@ options:
 
 exit code:
   0  outside connections or server ports were seen, none depends on IPv4
-  1  at least one IPv4 dependency
+  1  at least one IPv4 dependency, or with --broken-ipv6 a connection that
+     goes back to IPv4 never or only after 10 seconds or longer
   2  could not check
 )";
 
@@ -262,7 +265,7 @@ private:
 int real(int argc, char** argv, Output& out) {
     RunOptions o;
     Context ctx;
-    bool once = false, loopback4 = true, both = false;
+    bool once = false, loopback4 = true, both = false, lossy = false;
     std::string jsonFile;
     std::set<uint16_t> hostPorts;
     o.resolvers = systemResolvers();
@@ -281,6 +284,7 @@ int real(int argc, char** argv, Output& out) {
         if (a == "--version") return std::cout << "rssixonly " << RSSIXONLY_VERSION << "\n", 0;
         if (a == "--once") once = true;
         else if (a == "--nat64") both = true;
+        else if (a == "--broken-ipv6") lossy = true;
         else if (a == "--nat64-only") ctx.nat64 = true;
         else if (a == "--no-loopback4") loopback4 = false;
         else if (a == "--for") {
@@ -305,6 +309,7 @@ int real(int argc, char** argv, Output& out) {
     o.sandbox.command.assign(argv + i, argv + argc);
     if (o.sandbox.command.empty()) throw Usage("no command given");
     if (both && ctx.nat64) throw Usage("--nat64 and --nat64-only do not go together");
+    if (lossy && (both || ctx.nat64 || !loopback4)) throw Usage("--broken-ipv6 does not go together with " + std::string(both ? "--nat64" : ctx.nat64 ? "--nat64-only" : "--no-loopback4"));
     if (!jsonFile.empty()) out.open(jsonFile);
     for (uint16_t port : hostPorts)
         for (auto& a : hostListeners(port)) o.sandbox.hostPorts.push_back(a);
@@ -337,6 +342,24 @@ int real(int argc, char** argv, Output& out) {
         normal = run();
         if (normal->exitCode != 0 && !normal->stopped)
             std::cerr << "rssixonly: the command already fails in the normal run (exit " << normal->exitCode << ")\n";
+    }
+    if (lossy) {
+        std::cerr << "rssixonly: run where IPv6 packets get lost, which can take minutes\n";
+        o.sandbox.ipv4 = o.sandbox.lossy6 = true;
+        o.sandbox.hosts = files.hosts(true, true);
+        // The system gives up after about two minutes. What still waits then never ends.
+        if (o.stopAfter == 0) o.stopAfter = 180 + (normal ? int(normal->seconds) * 2 : 0);
+        Run r = run();
+        const Run* n = normal ? &*normal : nullptr;
+        for (auto& name : namesWithoutIpv4(r)) {
+            if (interrupted() || ctx.known.size() == 20) break;
+            if (auto a = dns::ask(o.resolvers, name, dns::kA)) ctx.known[name].hasA = !a->empty();
+        }
+        Verdict v = judgeLoss(n, r, ctx);
+        std::fflush(stdout);
+        print(std::cerr, v);
+        out.write(v, n, &r);
+        return v.code();
     }
     std::cerr << "rssixonly: run without IPv4" << (ctx.nat64 ? ", with NAT64" : "") << "\n";
     o.nat64 = ctx.nat64;
