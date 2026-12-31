@@ -17,8 +17,9 @@ runs:
       # A release is downloaded and checked against release.sha256. Everything
       # else, and a failed download, is compiled.
       run: |
-        mkdir -p "$RUNNER_TEMP/rssixonly"
-        cd "$RUNNER_TEMP/rssixonly"
+        cd "$RUNNER_TEMP"
+        mkdir -p rssixonly
+        cd rssixonly
         file="rssixonly-linux-$(uname -m)"
         if [[ "$REF" == v* ]] &&
           curl -fsSL --retry 2 -o "$file" "https://github.com/Revengesuzuki/rsSixOnly/releases/download/$REF/$file" &&
@@ -33,7 +34,8 @@ runs:
       env:
         RSSIXONLY_RUN: ${{ inputs.run }}
         RSSIXONLY_OPTIONS: ${{ inputs.options }}
-      # sudo only builds the network. The command runs as the normal user.
+      # sudo only builds the network. The command runs as the normal user. The PATH
+      # is for the command alone, so sudo and env come from the system.
       run: |
         read -r -d "" -a options <<< "$RSSIXONLY_OPTIONS" || true  # they can be on several lines
-        sudo -E env "PATH=$PATH" "$RUNNER_TEMP/rssixonly/rssixonly" "${options[@]}" -- bash -c "$RSSIXONLY_RUN"
+        PATH="/usr/bin:/bin:$PATH" sudo -E /usr/bin/env "PATH=$PATH" "$RUNNER_TEMP/rssixonly/rssixonly" "${options[@]}" -- bash -c "$RSSIXONLY_RUN"
