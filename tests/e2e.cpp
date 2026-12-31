@@ -55,7 +55,8 @@ static std::vector<uint8_t> dnsAnswer(std::span<const uint8_t> packet) {
         {{"closed.test", 1}, "198.51.100.17"}, {{"closed.test", 28}, "2001:db8:5::18"},
         {{"silent.test", 1}, "198.51.100.17"}, {{"silent.test", 28}, "2001:db8:5::19"},
         {{"inside.lab.test", 1}, "198.51.100.17"}, {{"inside.lab.test", 28}, "2001:db8:5::17"},
-        {{"broken.test", 1}, "198.51.100.9"}, {{"long.test", 1}, "198.51.100.10"}};
+        {{"broken.test", 1}, "198.51.100.9"}, {{"long.test", 1}, "198.51.100.10"},
+        {{"gate.test", 1}, "198.51.100.17"}, {{"private.test", 1}, "10.1.2.3"}};
     auto q = six::dns::parse(packet);
     if (!q) return {};
     auto r = six::dns::question(q->id, q->name, q->type);
@@ -399,6 +400,27 @@ int main(int argc, char** argv) {
         {{"--connect-to", "x"}, {"nothing"}, 2, "needs NAME=ADDRESS:PORT", "normal run"},
         {{"--dns", "resolver"}, {"nothing"}, 2, "needs an IP address", "normal run"},
         {{"--x\n::error::y"}, {"nothing"}, 2, "unknown option --x?::error::y", "\n::error"},
+        {{"--nat64"}, {"any", "dual.test"}, 0, kFine, "with NAT64"},
+        {{"--nat64"}, {"any", "four.test"}, 1, "With NAT64: no dependency there. The program used 64:ff9b::c633:6408, an address of the gateway.\nrssixonly: 1 IPv4 dependency, 0 with NAT64", "in the normal run"},
+        {{"--nat64"}, {"ask4", "dual.test"}, 1, "With NAT64: a dependency there too.\n", "in the normal run"},
+        {{"--nat64"}, {"use4", "four.test"}, 1, "no IPv6 address: four.test:7007 (tcp)\n    probe\n    The name resolves to 198.51.100.8 and has no AAAA record.\n    With NAT64: a dependency there too. The name also answered 64:ff9b::c633:6408, and only", "in the normal run"},
+        {{"--nat64"}, {"direct", "8.8.8.8"}, 1, "1 with NAT64", ""},
+        {{"--nat64"}, {"listen4"}, 1, "1 with NAT64", ""},
+        {{"--nat64"}, {"listen46"}, 0, kFine, ""},
+        {{"--nat64", "--once"}, {"first-four", "four.test", "8.8.8.8"}, 1, "Seen only on the network with NAT64.", ""},
+        {{"--nat64"}, {"own-address"}, 1, "1 with NAT64", ""},
+        {{"--nat64"}, {"fail6"}, 2, "The command also fails on a network with NAT64", ""},
+        {{"--nat64"}, {"private", "private.test"}, 1, "With NAT64: a dependency there too. The name resolves to 10.1.2.3 only", ""},
+        {{"--nat64-only"}, {"any", "four.test"}, 0, kFine, "in the normal run"},
+        {{"--nat64-only"}, {"any", "dual.test"}, 0, kFine, "in the normal run"},
+        {{"--nat64-only"}, {"use4", "four.test"}, 1, "known but not tried: four.test:7007", "in the normal run"},
+        {{"--nat64-only"}, {"ask4", "four.test"}, 1, "never looked up: four.test:7007", "in the normal run"},
+        {{"--nat64-only"}, {"tcp-dns", "four.test"}, 0, kFine, "in the normal run"},
+        {{"--nat64-only"}, {"any", "broken.test"}, 0, "the relay could not reach it", ""},
+        {{"--nat64"}, {"prefix", "8.8.8.8"}, 1, "With NAT64: no dependency there. The program used 64:ff9b::808:808", ""},
+        {{"--nat64-only"}, {"private", "private.test"}, 1, "no IPv6 address: private.test:7007", ""},
+        {{"--nat64-only", "--nat64"}, {"nothing"}, 2, "do not go together", "normal run"},
+        {{"--json", "/proc/self/fd/2", "--nat64"}, {"any", "four.test"}, 1, "\"nat64\": false, \"nat64_evidence\": \"The program used 64", ""},
         {{"--loop"}, {"nothing"}, 2, "unknown option --loop", "normal run"},
         {{"--version"}, {"nothing"}, 0, "rssixonly ", "normal run"},
         {{"--help"}, {"nothing"}, 0, "exit code:", "rssixonly: "},
@@ -411,6 +433,8 @@ int main(int argc, char** argv) {
     if (real) {
         // The relay reaches these over the machine's own network.
         cases.push_back({{}, {"any", "real.test"}, 0, kFine, "note:"});
+        cases.push_back({{"--nat64-only"}, {"any", "gate.test"}, 0, kFine, "note:"});  // through the gateway
+        cases.push_back({{"--nat64-only"}, {"prefix", "198.51.100.17"}, 0, kFine, "note:"});
         cases.push_back({{}, {"any", "inside"}, 0, kFine, "fails in the normal run"});  // needs the search domain
         cases.push_back({{"--connect-to", "real.test=[2001:db8:5::17]:7007"}, {"any", "real.test"}, 0, kFine, "note:"});
         cases.push_back({{"--connect-to", "real.test=[2001:db8:5::17]:7006"}, {"any", "real.test"}, 0, "the relay could not reach it", ""});

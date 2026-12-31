@@ -464,6 +464,98 @@ int main() {
         CHECK(dns::local(dns::local(dns::question(9, "localhost", dns::kA))).empty());
     }
     {
+        // NAT64 and DNS64
+        CHECK(nat64(at("192.0.2.33")).ipText() == "64:ff9b::c000:221" && behindNat64(nat64(at("192.0.2.33"))) == at("192.0.2.33"));
+        CHECK(!behindNat64(at("192.0.2.33")) && !behindNat64(at("64:ff9b:1::c000:221")));
+        for (auto ip : {"10.0.0.1", "172.31.0.1", "192.168.1.1", "100.127.0.1", "169.254.1.1", "127.0.0.1", "224.0.0.1", "192.0.0.170", "0.0.0.0"}) CHECK(privateIpv4(at(ip)));
+        for (auto ip : {"8.8.8.8", "172.32.0.1", "100.128.0.1", "192.0.2.1", "11.0.0.1", "192.169.0.1", "223.255.255.255"}) CHECK(!privateIpv4(at(ip)));
+        auto reply = [](const std::string& name, uint16_t type, int rcode, std::vector<std::pair<int, std::vector<uint8_t>>> records) {
+            auto r = dns::question(9, name, type);
+            r[2] = 0x81, r[3] = uint8_t(0xa0 | rcode), r[7] = uint8_t(records.size());
+            for (auto& [kind, data] : records) {
+                for (int b : {0xc0, 12, 0, kind, 0, 1, 0, 1, 0, 0, 0, int(data.size())}) r.push_back(uint8_t(b));  // a TTL of 65536
+                r.insert(r.end(), data.begin(), data.end());
+            }
+            return r;
+        };
+        const Addr six = at("2001:db8::7"), mapped = [] { Addr a = at("::1"); a.ip = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 1, 2, 3, 4}; return a; }();
+        auto bytes = [](const Addr& a) { return std::vector<uint8_t>(a.ip.begin(), a.ip.end()); };
+        CHECK(dns::lacksAaaa(reply("a.test", dns::kAaaa, 0, {})) && dns::lacksAaaa(reply("a.test", dns::kAaaa, 2, {})));
+        CHECK(!dns::lacksAaaa(reply("a.test", dns::kAaaa, 3, {})) && !dns::lacksAaaa(reply("a.test", dns::kA, 0, {})) && !dns::lacksAaaa(dns::question(1, "a.test", dns::kAaaa)));
+        CHECK(!dns::lacksAaaa(reply("a.test", dns::kAaaa, 0, {{28, bytes(six)}})) && dns::lacksAaaa(reply("a.test", dns::kAaaa, 0, {{28, bytes(mapped)}})));
+        CHECK(dns::askForA(dns::question(7, "a.test", dns::kAaaa)) == dns::question(7, "a.test", dns::kA) && dns::askForA({1, 2, 3}).empty());
+        // an alias, the address of its target, and a signature that no longer fits
+        auto alias = reply("www.a.test", dns::kA, 0, {{5, {1, 'b', 0xc0, 16}}});
+        alias[7] = 3;
+        for (int b : {1, 98, 0xc0, 16, 0, 46, 0, 1, 0, 0, 0, 60, 0, 2, 9, 9, 0xc0, 40, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 8, 8, 4, 4}) alias.push_back(uint8_t(b));
+        auto made = dns::dns64(alias, 512);
+        auto m = dns::parse(made);
+        CHECK(m && m->type == dns::kAaaa && m->id == 9 && m->addresses.size() == 1 && m->addresses[0].ipText() == "64:ff9b::808:404" && made[7] == 2 && !(made[3] & 0x20) && !m->cut);
+        CHECK(std::string(made.begin(), made.end()).find(std::string("\1b\1a\4test\0\0\x1c\0\1\0\0\0<\0\x10", 20)) != std::string::npos);  // the address belongs to the target
+        CHECK(std::string(made.begin(), made.end()).find(std::string("\0\5\0\1\0\0\2X", 8)) != std::string::npos);  // ten minutes at most
+        CHECK(dns::dns64(reply("a.test", dns::kA, 0, {}), 512).empty() && dns::dns64(reply("a.test", dns::kA, 3, {{1, {1, 2, 3, 4}}}), 512).empty() && dns::dns64(reply("a.test", dns::kAaaa, 0, {{28, bytes(six)}}), 512).empty());
+        std::vector<std::pair<int, std::vector<uint8_t>>> lots(100, {1, {8, 8, 8, 8}});
+        auto big = dns::dns64(reply("a.test", dns::kA, 0, lots), 512);
+        CHECK(big.size() <= 512 && dns::parse(big)->cut && dns::parse(big)->addresses.size() == 17);
+        CHECK(!dns::parse(dns::dns64(reply("a.test", dns::kA, 0, lots), 4096))->cut);
+        for (auto packet : {alias, big, reply("a.test", dns::kA, 0, lots)})
+            for (size_t i = 0; i < packet.size(); ++i) {  // must not read past the end
+                std::vector<uint8_t> part(packet.begin(), packet.begin() + long(i));
+                dns::dns64(part, 512), dns::lacksAaaa(part), dns::askForA(part), dns::roomFor(part), dns::local(part, true);
+            }
+        auto q = dns::question(1, "a.test", dns::kAaaa);
+        CHECK(dns::roomFor(q) == 512);
+        q[11] = 1;
+        for (int b : {0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0}) q.push_back(uint8_t(b));
+        CHECK(dns::roomFor(q) == 1232);
+        q[q.size() - 8] = 0, q[q.size() - 7] = 100;
+        CHECK(dns::roomFor(q) == 512);
+        auto prefix = dns::parse(dns::local(dns::question(9, "ipv4only.arpa", dns::kAaaa), true));
+        CHECK(prefix && prefix->addresses.size() == 2 && prefix->addresses[1].ipText() == "64:ff9b::c000:ab");
+        CHECK(dns::parse(dns::local(dns::question(9, "ipv4only.arpa", dns::kA), true))->addresses[0].ipText() == "192.0.0.170");
+        const std::string reverse = "1.2.2.0.0.0.0.c.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.b.9.f.f.4.6.0.0.ip6.arpa";
+        CHECK(dns::local(dns::question(9, "ipv4only.arpa", dns::kAaaa)).empty() && dns::local(dns::question(9, reverse, 12)).empty());
+        CHECK(dns::parse(dns::local(dns::question(9, reverse, 12), true))->rcode == 3);
+
+        // what a finding means there
+        Context plain, gate;
+        gate.nat64 = true;
+        plain.known["x.test"] = {true, false};
+        const Addr made4 = nat64(v4);
+        auto net = [&](std::vector<Event> events, bool aaaa) {
+            Run r = run(std::move(events), true, aaaa);
+            auto& l = r.lookups["x.test"];
+            l.aaaa.clear();
+            if (aaaa) l.aaaa.insert(nat64(at("198.51.100.7", 0)));
+            return r;
+        };
+        Run normal = run({{Act::Connect, T, v4, p}}), alone = normal;
+        normal.lookups["x.test"].aaaa.clear(), alone.lookups["x.test"].aaaa.clear();
+        alone.exitCode = 1;
+        auto both = [&](const Run& there) {
+            Verdict v = judge(&normal, alone, plain);
+            compare(v, judge(&normal, there, gate), there, worksLike(normal, there));
+            return v;
+        };
+        auto v = both(net({{Act::Connect, T, made4, p}}, true));
+        CHECK(v.findings.size() == 1 && v.findings[0].kind == Kind::NoIpv6Address && v.findings[0].nat64 == false);
+        CHECK(json(v, "1", &normal, &alone, &alone).find("\"nat64\": {\"exit_code\": 1") != std::string::npos && markdown(v).find("no dependency there") != std::string::npos && annotations(v).find("no dependency there") != std::string::npos);
+        CHECK(json(judge(&normal, alone, plain), "1", &normal, &alone).find("nat64") == std::string::npos);
+        v = both(net({{Act::Connect, T, v4, p}}, true));
+        CHECK(v.findings.size() == 1 && v.findings[0].nat64 == true && v.findings[0].nat64Why.find("only 198.51.100.7 was tried") != std::string::npos);
+        v = both(net({{Act::Connect, T, v4, p}}, false));  // it asked another name server
+        CHECK(v.findings.size() == 1 && v.findings[0].nat64 == true);
+        Run other = run({{Act::Connect, T, at("8.8.8.8"), p}}, false, false);
+        other.lookups.clear();
+        other.exitCode = 1;
+        v = both(other);  // it ended before it got to the name
+        CHECK(v.findings.size() == 2 && !v.findings[0].nat64 && v.findings[1].nat64 == true && v.findings[1].target == "8.8.8.8:443");
+        CHECK(v.unchecked.empty());
+        std::ostringstream shown;
+        print(shown, v);
+        CHECK(shown.str().find("With NAT64: unknown") != std::string::npos && shown.str().find("2 IPv4 dependencies, 1 with NAT64") != std::string::npos);
+    }
+    {
         // the kernel's lists of sockets
         auto table = [](const std::string& rows) {
             FILE* f = std::tmpfile();

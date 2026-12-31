@@ -81,6 +81,23 @@ static int bulk(const char* host) {
     return got == all ? 0 : 7;
 }
 
+static int direct(const std::string& ip) {
+    return client(ip.c_str(), AF_UNSPEC, 0, SOCK_STREAM);
+}
+
+// Finds out the prefix of a NAT64 gateway (RFC 7050) and puts the address behind it.
+static int prefix(const char* ip) {
+    addrinfo h{}, *r = nullptr;
+    h.ai_family = AF_INET6;
+    h.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo("ipv4only.arpa", nullptr, &h, &r)) return direct(ip);
+    auto six = reinterpret_cast<sockaddr_in6*>(r->ai_addr)->sin6_addr;
+    if (six.s6_addr[12] != 192 || six.s6_addr[15] < 170) return 5;
+    inet_pton(AF_INET, ip, six.s6_addr + 12);
+    char text[INET6_ADDRSTRLEN];
+    return direct(inet_ntop(AF_INET6, &six, text, sizeof text));
+}
+
 // A program with a name server of its own.
 static int ownDns(const std::string& ip, bool tcp) {
     sockaddr_in6 s6{};
@@ -221,6 +238,12 @@ static int many(const char* host, size_t count) {
 int main(int argc, char** argv) {
     std::string m = argc > 1 ? argv[1] : "", a = argc > 2 ? argv[2] : "";
     if (m == "any") return client(a.c_str(), AF_UNSPEC, 0, SOCK_STREAM);
+    if (m == "private") return client(a.c_str(), AF_UNSPEC, 0, SOCK_STREAM), 0;  // nobody is there
+    if (m == "prefix") return prefix(a.c_str());
+    if (m == "first-four") {  // HOST IP: the second one only if the first one works
+        int e = client(a.c_str(), AF_UNSPEC, 0, SOCK_STREAM);
+        return e ? e : direct(argv[3]);
+    }
     if (m == "local") {  // a service on this machine, at port a
         int e = client("localhost", AF_UNSPEC, 0, SOCK_STREAM, a.c_str());
         if (argc > 3) return std::atoi(argv[3]);  // fails for another reason
