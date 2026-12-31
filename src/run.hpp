@@ -13,6 +13,7 @@ struct RunOptions {
     Sandbox::Options sandbox;
     std::vector<Addr> resolvers;             // the machine's own DNS servers, port 53
     std::map<std::string, Addr> connectTo;   // --connect-to NAME=ADDR:PORT
+    bool nat64 = false;                      // DNS64 and a NAT64 gateway, only without IPv4
     int stopAfter = 0;                       // --for, in seconds
 };
 

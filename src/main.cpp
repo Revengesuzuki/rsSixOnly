@@ -31,6 +31,10 @@ that leads nowhere.
 options:
   --once               skip the normal run
   --for SECONDS        stop the command after this long (for servers)
+  --nat64              after a finding, run once more on an IPv6-only network with
+                       NAT64 and DNS64, as mobile operators have, and say for
+                       each finding whether it counts there
+  --nat64-only         check for such a network alone
   --no-loopback4       remove 127.0.0.1 in the second run too, and report what
                        needed it
   --ignore WHAT        do not report a name, an address or a :port (repeatable)
@@ -228,8 +232,8 @@ public:
             fchown(file_.get(), uid_t(std::atoi(u)), gid_t(std::atoi(g))) != 0)
             std::cerr << "rssixonly: " << oneLine(path) << " stays owned by root\n";
     }
-    void write(const Verdict& v, const Run* normal, const Run* six) {
-        if (file_) put(file_.get(), json(v, RSSIXONLY_VERSION, normal, six), "the JSON report");
+    void write(const Verdict& v, const Run* normal, const Run* six, const Run* nat64 = nullptr) {
+        if (file_) put(file_.get(), json(v, RSSIXONLY_VERSION, normal, six, nat64), "the JSON report");
         if (!std::getenv("GITHUB_ACTIONS")) return;
         std::cout << annotations(v) << std::flush;
         if (const char* page = std::getenv("GITHUB_STEP_SUMMARY"); page && *page)
@@ -258,7 +262,7 @@ private:
 int real(int argc, char** argv, Output& out) {
     RunOptions o;
     Context ctx;
-    bool once = false, loopback4 = true;
+    bool once = false, loopback4 = true, both = false;
     std::string jsonFile;
     std::set<uint16_t> hostPorts;
     o.resolvers = systemResolvers();
@@ -276,6 +280,8 @@ int real(int argc, char** argv, Output& out) {
         if (a == "--help" || a == "-h") return std::cout << kUsage, 0;
         if (a == "--version") return std::cout << "rssixonly " << RSSIXONLY_VERSION << "\n", 0;
         if (a == "--once") once = true;
+        else if (a == "--nat64") both = true;
+        else if (a == "--nat64-only") ctx.nat64 = true;
         else if (a == "--no-loopback4") loopback4 = false;
         else if (a == "--for") {
             std::string n = value(a);
@@ -298,6 +304,7 @@ int real(int argc, char** argv, Output& out) {
     }
     o.sandbox.command.assign(argv + i, argv + argc);
     if (o.sandbox.command.empty()) throw Usage("no command given");
+    if (both && ctx.nat64) throw Usage("--nat64 and --nat64-only do not go together");
     if (!jsonFile.empty()) out.open(jsonFile);
     for (uint16_t port : hostPorts)
         for (auto& a : hostListeners(port)) o.sandbox.hostPorts.push_back(a);
@@ -331,7 +338,8 @@ int real(int argc, char** argv, Output& out) {
         if (normal->exitCode != 0 && !normal->stopped)
             std::cerr << "rssixonly: the command already fails in the normal run (exit " << normal->exitCode << ")\n";
     }
-    std::cerr << "rssixonly: run without IPv4\n";
+    std::cerr << "rssixonly: run without IPv4" << (ctx.nat64 ? ", with NAT64" : "") << "\n";
+    o.nat64 = ctx.nat64;
     o.sandbox.ipv4 = false;
     if (!once) o.sandbox.resolvConf = files.resolv(false);
     o.sandbox.hosts = files.hosts(false, loopback4);
@@ -343,7 +351,7 @@ int real(int argc, char** argv, Output& out) {
     const Run* n = normal ? &*normal : nullptr;
     // A resolver that stays silent must not hold up the report for minutes.
     auto patience = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-    for (auto& name : namesToCheck(n, six)) {
+    for (auto& name : ctx.nat64 ? std::set<std::string>{} : namesToCheck(n, six)) {
         if (interrupted()) throw std::runtime_error("could not check: interrupted");
         if (std::chrono::steady_clock::now() > patience) break;
         Known k;
@@ -377,9 +385,19 @@ int real(int argc, char** argv, Output& out) {
             v = judge(n, six, ctx, &*spare, k, &again);
         }
     }
+    std::optional<Run> gateway;
+    if (both && v.code() != 0 && six.started) {  // what works without any IPv4 works there as well
+        std::cerr << "rssixonly: run without IPv4, with NAT64\n";
+        o.nat64 = ctx.nat64 = true;
+        o.sandbox.spare4 = false;
+        o.sandbox.loopback4 = loopback4;
+        o.sandbox.hosts = files.hosts(false, loopback4);
+        gateway = run();
+        compare(v, judge(n, *gateway, ctx), *gateway, n ? worksLike(*n, *gateway) : gateway->exitCode == 0 || gateway->stopped);
+    }
     std::fflush(stdout);
     print(std::cerr, v);
-    out.write(v, n, &six);
+    out.write(v, n, &six, gateway ? &*gateway : nullptr);
     return v.code();
 }
 

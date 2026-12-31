@@ -72,6 +72,10 @@ struct Relay::Question {
     sockaddr_storage peer;
     socklen_t peerLen = sizeof peer;
     std::vector<uint8_t> packet;
+    // DNS64: what the program asked while packet is about the A record, and what
+    // it gets if there is none.
+    std::vector<uint8_t> aaaa, without;
+    bool dns64 = false;
     std::chrono::steady_clock::time_point came = std::chrono::steady_clock::now(), asked = came;
 };
 
@@ -90,6 +94,7 @@ struct Relay::Pipe {
     std::string tap;                // DNS over TCP answers
     std::string asked;              // and the questions, until one of the answers helps
     bool ownDns = false, helped = false;
+    int made = 0;                   // AAAA records that were asked for once more, see pump
     bool elsewhere() const { return ownDns && !helped && !next.empty(); }
 };
 
@@ -140,13 +145,16 @@ void Relay::answerDns(int fd, const Addr& at) {
     ssize_t n = recvfrom(fd, b, sizeof b, 0, reinterpret_cast<sockaddr*>(&q->peer), &q->peerLen);
     if (n <= 0) return;
     run_.udpArrived.insert(at);
-    if (auto own = dns::local({b, size_t(n)}); !own.empty()) {
+    if (auto own = dns::local({b, size_t(n)}, o_.nat64); !own.empty()) {
         sendto(fd, own.data(), own.size(), 0, reinterpret_cast<sockaddr*>(&q->peer), q->peerLen);
         return;
     }
     learn({b, size_t(n)});
     q->first = dns::preferred;
     q->packet.assign(b, b + n);
+    // Only the name server of the network does it, and not for a program that
+    // checks signatures itself.
+    if (auto m = dns::parse(q->packet)) q->dns64 = o_.nat64 && at.scope() == Scope::Inside && m->type == dns::kAaaa && !(b[3] & 0x10);
     if (questions_.size() >= kMaxQuestions) return failDns(*q);
     questions_.push_back(q);
     if (!askNext(q)) failDns(*q), forget(q);
@@ -167,21 +175,49 @@ bool Relay::askNext(const std::shared_ptr<Question>& q) {
             if (!q) return;
             uint8_t r[65535];
             ssize_t n = recv(fd, r, sizeof r, 0);
-            if (n > 0) learn({r, size_t(n)});
+            if (n > 0 && q->aaaa.empty()) learn({r, size_t(n)});
             if (n > 0 && !dns::unhelpful({r, size_t(n)})) {
                 dns::preferred = which;
+                if (makeAaaa(q, {r, size_t(n)})) return;
                 sendto(q->back, r, size_t(n), 0, reinterpret_cast<sockaddr*>(&q->peer), q->peerLen);
                 return forget(q);
             }
             loop_.drop(fd);
             --q->waiting;
-            if (askNext(q) || q->waiting > 0) return;
+            if (askNext(q) || q->waiting > 0 || makeAaaa(q, {})) return;
             failDns(*q);
             forget(q);
         });
         return true;
     }
     return false;
+}
+
+// DNS64. True if the question is taken care of. An empty answer means that no
+// resolver gave a usable one.
+bool Relay::makeAaaa(const std::shared_ptr<Question>& q, std::span<const uint8_t> answer) {
+    if (!q->dns64) return false;
+    if (q->aaaa.empty()) {
+        if (!answer.empty() && !dns::lacksAaaa(answer)) return false;
+        q->aaaa = q->packet;
+        q->without.assign(answer.begin(), answer.end());
+        q->packet = dns::askForA(q->packet);
+        for (auto& fd : q->up) loop_.drop(fd.get());
+        q->up.clear();
+        q->tried = q->waiting = 0;
+        q->first = dns::preferred;
+        if (askNext(q)) return true;
+    }
+    auto made = dns::dns64(answer, dns::roomFor(q->aaaa));
+    if (made.empty()) {
+        made = q->without;
+        if (answer.size() > 2 && made.size() > 2) made[2] |= answer[2] & 2;  // cut, so TCP has more
+    }
+    else learn(made);
+    if (made.empty()) failDns(*q);
+    else sendto(q->back, made.data(), made.size(), 0, reinterpret_cast<sockaddr*>(&q->peer), q->peerLen);
+    forget(q);
+    return true;
 }
 
 void Relay::forget(const std::shared_ptr<Question>& q) {
@@ -192,7 +228,7 @@ void Relay::forget(const std::shared_ptr<Question>& q) {
 // The machine's own resolver cannot be reached. Saying so spares the program the
 // wait for an answer.
 void Relay::failDns(const Question& q) {
-    auto r = q.packet;
+    auto r = q.aaaa.empty() ? q.packet : q.aaaa;
     if (r.size() < 12) return;
     r[2] |= 0x80;
     r[3] = uint8_t((r[3] & 0xf0) | 2);  // SERVFAIL
@@ -207,6 +243,10 @@ void Relay::expect(Proto proto, const Addr& to) {
     if (sockets_.contains({proto, to})) return;
     if (sockets_.size() >= kMaxDestinations) {
         run_.blind.insert("The program contacted more than " + std::to_string(kMaxDestinations) + " addresses, the rest was not relayed.");
+        return;
+    }
+    if (auto four = behindNat64(to); four && o_.nat64 && privateIpv4(*four)) {
+        run_.relayNotes.insert("A NAT64 gateway does not pass connections on to " + four->ipText() + ", which is no public address.");
         return;
     }
     if (to.port == 53) return openDns(to);
@@ -258,6 +298,7 @@ std::vector<Addr> Relay::targets(const Addr& to, std::string& name) {
             break;
         }
     if (auto it = o_.connectTo.find(name); it != o_.connectTo.end()) return {it->second};
+    if (auto four = behindNat64(to); four && o_.nat64) return {*four};
     std::vector<Addr> out{to};
     if (to.v6 && !name.empty())
         // Build machines often have no IPv6 of their own. The same name over
@@ -295,7 +336,7 @@ void Relay::dialNext(const std::shared_ptr<Pipe>& p) {
         p->fd[1] = dial(t, SOCK_STREAM);
         p->dialed = t;
         p->since = std::chrono::steady_clock::now();
-        if (p->fd[1] && p->to.v6 && !t.v6 && !p->refused6 && p->to.port != 53 && !o_.connectTo.contains(p->name))
+        if (p->fd[1] && p->to.v6 && !t.v6 && !p->refused6 && p->to.port != 53 && !o_.connectTo.contains(p->name) && !(o_.nat64 && behindNat64(p->to)))
             run_.relayNotes.insert("This machine could not reach " + p->to.text() + " over IPv6, so the relay used the IPv4 address of " +
                                    p->name + ". That the server itself answers over IPv6 was not checked.");
     }
@@ -357,7 +398,8 @@ void Relay::pump(const std::shared_ptr<Pipe>& p) {
         while (!p->eof[i] && p->buf[i].size() < kMaxBuffer) {
             ssize_t n = recv(p->fd[i].get(), b, sizeof b, 0);
             if (n > 0) {
-                p->buf[i].append(b, size_t(n));
+                const bool dns64 = i == 1 && o_.nat64 && p->ownDns;
+                if (!dns64) p->buf[i].append(b, size_t(n));
                 if (i == 0 && p->elsewhere()) {
                     p->asked.append(b, size_t(n));
                     if (p->asked.size() > kMaxBuffer) p->next.clear();  // no questions, so nobody else is asked
@@ -372,6 +414,19 @@ void Relay::pump(const std::shared_ptr<Pipe>& p) {
                         learn({t + 2, want - 2});
                         if (p->elsewhere() && dns::unhelpful({t + 2, want - 2})) return askElsewhere(p);
                         p->helped = true;
+                        if (dns64) {
+                            std::vector<uint8_t> whole(t + 2, t + want);
+                            if (p->made < 100 && !(whole.size() > 3 && whole[3] & 0x10) && dns::lacksAaaa(whole)) {
+                                // Rare enough over TCP that everything can wait for it, but not
+                                // for a name server that sends one after the other or stays silent.
+                                auto a = dns::askRaw(o_.resolvers, dns::question(uint16_t(whole[0] << 8 | whole[1]), dns::parse(whole)->name, dns::kA));
+                                auto made = a ? dns::dns64(*a, 65535) : std::vector<uint8_t>{};
+                                p->made += a ? 1 : 100;
+                                if (!made.empty()) learn(made), whole = std::move(made);
+                            }
+                            p->buf[1] += {char(whole.size() >> 8), char(whole.size())};
+                            p->buf[1].append(whole.begin(), whole.end());
+                        }
                         p->tap.erase(0, want);
                     }
                 }

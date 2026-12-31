@@ -52,7 +52,8 @@ private:
     void answerDns(int fd, const Addr& at);
     bool askNext(const std::shared_ptr<Question>& q);
     void forget(const std::shared_ptr<Question>& q);
-    static void failDns(const Question& q);
+    void failDns(const Question& q);
+    bool makeAaaa(const std::shared_ptr<Question>& q, std::span<const uint8_t> answer);
     void accept(int listener, const Addr& to);
     std::vector<Addr> targets(const Addr& to, std::string& name);
     const std::vector<Addr>& ipv4Of(const std::string& name);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "report.hpp"
 
+#include <algorithm>
 #include <cstdio>
 
 #include "util.hpp"
@@ -101,10 +102,18 @@ Shown shorten(const Verdict& v) {
     return s;
 }
 
+// What a finding means on a network with NAT64.
+std::string there(const Finding& f) {
+    return std::string("With NAT64: ") + (!f.nat64 ? "unknown, this did not come up in that run." : *f.nat64 ? "a dependency there too." : "no dependency there.") +
+           (f.nat64Why.empty() ? "" : " " + f.nat64Why);
+}
+
 std::string headline(const Verdict& v) {
     if (v.code() == 0) return "no IPv4 dependency in what this run did";
     if (v.code() == 2) return "could not check";
-    return std::to_string(v.findings.size()) + (v.findings.size() == 1 ? " IPv4 dependency" : " IPv4 dependencies");
+    std::string out = std::to_string(v.findings.size()) + (v.findings.size() == 1 ? " IPv4 dependency" : " IPv4 dependencies");
+    if (v.compared) out += ", " + std::to_string(std::ranges::count_if(v.findings, [](auto& f) { return f.nat64.value_or(false); })) + " with NAT64";
+    return out;
 }
 
 }  // namespace
@@ -116,6 +125,7 @@ void print(std::ostream& o, const Verdict& v) {
         o << oneLine(title(f.kind) + (": " + f.target) + how(f)) << "\n";
         o << oneLine("    " + f.who + (f.count > 1 ? ", " + std::to_string(f.count) + " times" : "")) << "\n";
         o << oneLine("    " + f.evidence) << "\n";
+        if (v.compared) o << oneLine("    " + there(f)) << "\n";
     }
     for (auto& r : s.rest) o << oneLine("... and " + r) << "\n";
     for (auto& n : v.notes) o << oneLine("note: " + n) << "\n";
@@ -123,7 +133,7 @@ void print(std::ostream& o, const Verdict& v) {
     for (auto& u : v.unchecked) o << oneLine((v.code() == 1 ? "  also: " : "  ") + u) << "\n";
 }
 
-std::string json(const Verdict& v, const std::string& version, const Run* normal, const Run* sixOnly) {
+std::string json(const Verdict& v, const std::string& version, const Run* normal, const Run* sixOnly, const Run* nat64) {
     static const char* results[] = {"no-dependency", "dependency", "could-not-check"};
     std::string out = std::string(kReportStart) + quoted(version) + ",\n  \"exit_code\": " + std::to_string(v.code()) +
                       ",\n  \"result\": " + quoted(results[v.code()]) + ",\n  \"findings\": [";
@@ -131,11 +141,13 @@ std::string json(const Verdict& v, const std::string& version, const Run* normal
         auto& f = v.findings[i];
         out += (i ? ",\n    {" : "\n    {") + std::string("\"kind\": ") + quoted(id(f.kind)) + ", \"target\": " + quoted(f.target) +
                ", \"protocol\": " + quoted(protoName(f.proto)) + ", \"program\": " + quoted(f.who) + ", \"count\": " + std::to_string(f.count) +
-               ",\n     \"evidence\": " + quoted(f.evidence) + "}";
+               ",\n     \"evidence\": " + quoted(f.evidence);
+        if (v.compared) out += std::string(",\n     \"nat64\": ") + (!f.nat64 ? "null" : *f.nat64 ? "true" : "false") + ", \"nat64_evidence\": " + quoted(f.nat64Why);
+        out += "}";
     }
     out += v.findings.empty() ? "]" : "\n  ]";
     return out + ",\n  \"unchecked\": " + list(v.unchecked) + ",\n  \"notes\": " + list(v.notes) + ",\n  \"runs\": {\"normal\": " +
-           runJson(normal) + ", \"without_ipv4\": " + runJson(sixOnly) + "}\n}\n";
+           runJson(normal) + ", \"without_ipv4\": " + runJson(sixOnly) + (v.compared ? ", \"nat64\": " + runJson(nat64) : "") + "}\n}\n";
 }
 
 std::string markdown(const Verdict& v) {
@@ -144,7 +156,7 @@ std::string markdown(const Verdict& v) {
         out += "| Finding | Where | Program | Evidence |\n|---|---|---|---|\n";
         for (auto& f : s.findings)
             out += std::string("| ") + title(f.kind) + " | <code>" + cell(f.target) + "</code>" + how(f) + " | <code>" +
-                   cell(f.who) + "</code> | " + cell(f.evidence) + " |\n";
+                   cell(f.who) + "</code> | " + cell(f.evidence + (v.compared ? " " + there(f) : "")) + " |\n";
         out += "\n";
         for (auto& r : s.rest) out += "- And " + cell(r) + "\n";
     }
@@ -160,7 +172,7 @@ std::string markdown(const Verdict& v) {
 std::string annotations(const Verdict& v) {
     std::string out;
     for (auto& f : shorten(v).findings)
-        out += std::string("::warning title=") + title(f.kind) + "::" + commandText(f.target + " - " + f.who + ". " + f.evidence) + "\n";
+        out += std::string("::warning title=") + title(f.kind) + "::" + commandText(f.target + " - " + f.who + ". " + f.evidence + (v.compared ? " " + there(f) : "")) + "\n";
     return out;
 }
 

@@ -5,7 +5,9 @@
 #include <net/if.h>
 #include <netinet/in.h>
 
+#include <algorithm>
 #include <cstring>
+#include <span>
 
 namespace six {
 
@@ -89,6 +91,30 @@ Scope Addr::scope() const {
         (ip[0] == 203 && ip[1] == 0 && ip[2] == 113))
         return Scope::TestNet;
     return Scope::External;
+}
+
+static constexpr std::array<uint8_t, 12> kNat64{0, 0x64, 0xff, 0x9b};
+
+Addr nat64(const Addr& v4) {
+    Addr a = v4;
+    a.v6 = true;
+    std::ranges::copy(kNat64, a.ip.begin());
+    std::copy_n(v4.ip.begin(), 4, a.ip.begin() + 12);
+    return a;
+}
+
+std::optional<Addr> behindNat64(const Addr& v6) {
+    if (!v6.v6 || !std::ranges::equal(kNat64, std::span(v6.ip).first(12))) return std::nullopt;
+    Addr a;
+    a.port = v6.port;
+    std::copy_n(v6.ip.begin() + 12, 4, a.ip.begin());
+    return a;
+}
+
+bool privateIpv4(const Addr& a) {
+    auto& i = a.ip;
+    return i[0] == 0 || i[0] == 10 || i[0] == 127 || i[0] >= 224 || (i[0] == 100 && (i[1] & 0xc0) == 64) || (i[0] == 169 && i[1] == 254) ||
+           (i[0] == 172 && (i[1] & 0xf0) == 16) || (i[0] == 192 && i[1] == 168) || (i[0] == 192 && i[1] == 0 && i[2] == 0);
 }
 
 std::string Addr::ipText() const {

@@ -2,6 +2,7 @@
 #include "judge.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <tuple>
 
 namespace six {
@@ -72,8 +73,12 @@ struct Index {
     }
 
     bool touched(const Addr& a) const {
-        auto it = out.find(a.host());
-        return it != out.end() && std::ranges::any_of(it->second, [&](const Event* e) { return e->addr == a; });
+        auto at = [&](const Addr& x) {
+            auto it = out.find(x.host());
+            return it != out.end() && std::ranges::any_of(it->second, [&](const Event* e) { return e->addr == x; });
+        };
+        // Some programs find out the prefix of the gateway and use it themselves.
+        return at(a) || (!a.v6 && at(nat64(a)));
     }
 
     // A program can also carry both kinds of address with it, as a DNS server does
@@ -165,6 +170,13 @@ struct Judge {
         if (!l.aaaa.empty()) {
             add(Kind::AaaaIgnored, target, e,
                 "The name also answered " + l.aaaa.begin()->ipText() + ", and only " + e.addr.ipText() + " was tried." + tail, n);
+        } else if (ctx.nat64 && fromNormal && l.askedAaaa) {
+            // It would have got an address there, and the run ended before that.
+        } else if (ctx.nat64 && l.askedAaaa) {
+            add(Kind::NoIpv6Address, target, e, "The program got no IPv6 address, although the name server of a network with NAT64 makes one up. "
+                "It asks another name server, or it checks signatures itself.", n);
+        } else if (ctx.nat64) {
+            add(Kind::NoAaaaQuery, target, e, "Only the A record was requested. With NAT64, the name server always has an AAAA record." + tail, n);
         } else if (l.askedAaaa && k.hasAaaa.value_or(false)) {
             unchecked.insert(name + " has an AAAA record, but the answer with it did not reach the program.");
         } else if (l.askedAaaa || (k.hasAaaa && !*k.hasAaaa)) {
@@ -175,6 +187,18 @@ struct Judge {
                 std::string("Only the A record was requested. ") +
                     (k.hasAaaa ? "The name does have an AAAA record." : "Whether an AAAA record exists could not be checked.") + tail, n);
         }
+    }
+
+    // The gateway passes nothing on to a private address, so a name that has only
+    // such a one stays out of reach.
+    void behindGateway(const Event& e, int n) {
+        auto four = ctx.nat64 && (e.proto == Proto::Tcp || e.act == Act::Send) ? behindNat64(e.addr) : std::nullopt;
+        if (!four || !privateIpv4(*four)) return;
+        auto& names = six.namesOf(e.addr);
+        const std::string name = names.empty() ? four->ipText() : names.front();
+        if (!ignored(name, e.addr.port))
+            add(Kind::NoIpv6Address, name + ":" + std::to_string(e.addr.port), e,
+                "The name resolves to " + four->ipText() + " only. That is no public address, and a NAT64 gateway passes nothing on to it.", n);
     }
 
     void refused(const Run& r, const Event& e, int n) {
@@ -379,6 +403,76 @@ struct Judge {
 
 }  // namespace
 
+bool worksLike(const Run& normal, const Run& run) {
+    if (run.stopped) return normal.stopped;
+    return run.exitCode == 0 && !(normal.stopped && run.seconds * 2 < normal.seconds);
+}
+
+void compare(Verdict& v, const Verdict& there, const Run& r, bool works) {
+    v.compared = true;
+    std::vector<bool> matched(there.findings.size());
+    auto find = [&](const Finding& f, bool sameProgram) -> const Finding* {
+        const Finding* hit = nullptr;
+        for (size_t i = 0; i < there.findings.size(); ++i) {
+            auto& g = there.findings[i];
+            if (g.target != f.target || g.proto != f.proto || (sameProgram && g.who != f.who)) continue;
+            matched[i] = true;
+            if (!hit || g.kind == f.kind) hit = &g;
+        }
+        return hit;
+    };
+    const Index seen(r);
+    for (auto& f : v.findings) {
+        const Finding* g = find(f, true);
+        if (!g) g = find(f, false);
+        if (g) {
+            f.nat64 = true;
+            if (g->kind != f.kind || f.kind == Kind::NoIpv6Address) f.nat64Why = g->evidence;
+            continue;
+        }
+        switch (f.kind) {
+            case Kind::Literal: case Kind::NoAaaaQuery: case Kind::AaaaIgnored: case Kind::NoIpv6Address: case Kind::Refused: {
+                // The target is a name or an address, with a port unless it is no TCP or UDP.
+                auto colon = f.target.rfind(':');
+                const std::string host = f.target.substr(0, colon);
+                const uint16_t port = colon == std::string::npos ? uint16_t(0) : uint16_t(std::strtoul(f.target.c_str() + colon + 1, nullptr, 10));
+                std::set<Addr> six;
+                if (auto it = r.lookups.find(host); it != r.lookups.end()) six = it->second.aaaa;
+                if (auto a = Addr::parse(host); a && !a->v6) six.insert(nat64(*a));
+                for (Addr a : six) {
+                    a.port = port;
+                    if (f.nat64 || !seen.touched(a)) continue;
+                    f.nat64 = false;
+                    f.nat64Why = "The program used " + a.ipText() + (behindNat64(a) ? ", an address of the gateway." : ".");
+                }
+                break;
+            }
+            case Kind::Listener:
+                for (auto& [e, n] : r.events)
+                    if (e.addr.v6 && e.proto == f.proto && Judge::opens(e) && f.target == "port " + std::to_string(e.addr.port)) f.nat64 = false;
+                break;
+            case Kind::NameServer: break;
+            case Kind::Loopback: case Kind::NoLoopback: case Kind::OwnAddress:
+                if (works) f.nat64 = false, f.nat64Why = "The command works there.";
+                else if (there.unexplained) f.nat64 = true;
+        }
+    }
+    for (size_t i = 0; i < there.findings.size(); ++i) {
+        if (matched[i]) continue;
+        Finding f = there.findings[i];
+        f.evidence += " Seen only on the network with NAT64.";
+        f.nat64 = true;
+        v.findings.push_back(std::move(f));
+    }
+    std::set<std::string> notes(v.notes.begin(), v.notes.end());
+    notes.insert(there.notes.begin(), there.notes.end());
+    if (there.unexplained) v.unchecked.push_back("The command also fails on a network with NAT64, and nothing shows why.");
+    else if (v.unexplained && works) notes.insert("On a network with NAT64 the command works.");
+    for (auto& s : r.blind)
+        if (std::ranges::find(v.unchecked, s) == v.unchecked.end()) v.unchecked.push_back(s);
+    v.notes.assign(notes.begin(), notes.end());
+}
+
 const char* title(Kind k) {
     switch (k) {
         case Kind::Literal: return "IPv4 address used directly";
@@ -423,7 +517,7 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* sp
         if (e.addr.v6)
             // A UDP connect alone is an address check, not traffic.
             j.v.seen6 += e.proto == Proto::Udp && e.act == Act::Connect && !r.udpArrived.contains(e.addr) ? 0 : n,
-                j.refused(r, e, n);
+                j.refused(r, e, n), j.behindGateway(e, n);
         else
             j.contact(e, n, false);
     }
@@ -437,12 +531,7 @@ Verdict judge(const Run* normal, const Run& r, const Context& ctx, const Run* sp
         }
     j.nameServers(r);
     if (!ctx.loopback4) j.withoutLoopback(r);
-    // A command that had to be stopped is fine if the normal run did not end by itself either.
-    // Some servers say that all is well when they give up, so ending far too early counts as well.
-    auto works = [&](const Run& run) {
-        if (run.stopped) return normal->stopped;
-        return run.exitCode == 0 && !(normal->stopped && run.seconds * 2 < normal->seconds);
-    };
+    auto works = [&](const Run& run) { return worksLike(*normal, run); };
     bool fails = normal && works(*normal) && !works(r);
     bool unexplained = fails && j.v.findings.empty();
     const Run& full = normal ? *normal : r;

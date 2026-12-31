@@ -66,6 +66,10 @@ struct Finding {
     std::string who;
     std::string evidence;
     int count = 0;
+    // Only if the command also ran on a network with NAT64: whether it is a
+    // dependency there too, and why. Empty if that run did not show it.
+    std::optional<bool> nat64 = {};
+    std::string nat64Why = {};
 };
 
 struct Verdict {
@@ -74,6 +78,7 @@ struct Verdict {
     std::vector<std::string> unchecked;  // why the answer is "could not check"
     int seen6 = 0;
     bool unexplained = false;            // fails without IPv4, and no finding says why
+    bool compared = false;               // the findings know about NAT64
     bool recovers = false;               // the same, but works with an IPv4 address that leads nowhere
     int code() const { return !findings.empty() ? 1 : !unchecked.empty() ? 2 : 0; }
 };
@@ -84,6 +89,7 @@ struct Context {
     std::set<Addr> own;            // addresses of the machine itself
     std::set<std::string> ignore;  // names, addresses or :port
     std::set<uint16_t> hostPorts;  // ports of the machine that the command can reach
+    bool nat64 = false;            // the run without IPv4 had DNS64 and a NAT64 gateway
     bool loopback4 = true;         // false: 127.0.0.1 is gone in the run without IPv4
 };
 
@@ -92,6 +98,13 @@ struct Context {
 // kept is a run without IPv4 that has 127.0.0.1, for when sixOnly does not.
 // again is one more run without IPv4 after spare has worked, to rule out chance.
 Verdict judge(const Run* normal, const Run& sixOnly, const Context& ctx, const Run* spare = nullptr, const Run* kept = nullptr, const Run* again = nullptr);
+// Whether a run went well. A command that had to be stopped is fine if the normal
+// run did not end by itself either. Some servers say that all is well when they give
+// up, so ending far too early counts as well.
+bool worksLike(const Run& normal, const Run& run);
+// Adds to v, from the run without IPv4, what the same showed on a network with
+// NAT64: there is the verdict on that run, and works says how the command ended.
+void compare(Verdict& v, const Verdict& there, const Run& nat64, bool works);
 std::set<std::string> namesToCheck(const Run* normal, const Run& sixOnly);
 const char* title(Kind k);
 

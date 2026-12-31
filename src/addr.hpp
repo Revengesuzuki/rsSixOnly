@@ -43,4 +43,11 @@ inline constexpr const char* kGate6 = "2001:db8:66:6::1";
 inline constexpr const char* kApp4 = "100.66.6.2";
 inline constexpr const char* kGate4 = "100.66.6.1";
 
+// A NAT64 gateway reaches an IPv4 address through the IPv6 one that ends with it,
+// after the prefix 64:ff9b::/96 (RFC 6052).
+Addr nat64(const Addr& v4);
+std::optional<Addr> behindNat64(const Addr& v6);
+// Such a gateway passes nothing on to private addresses and the like.
+bool privateIpv4(const Addr& v4);
+
 }  // namespace six
