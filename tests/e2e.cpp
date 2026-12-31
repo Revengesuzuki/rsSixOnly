@@ -77,7 +77,7 @@ static std::vector<uint8_t> dnsAnswer(std::span<const uint8_t> packet) {
     return r;
 }
 
-static void dnsServer(int fd) {
+static void dnsServer(int fd, int delay = 0) {
     for (;;) {
         uint8_t b[1500];
         sockaddr_storage p;
@@ -85,6 +85,7 @@ static void dnsServer(int fd) {
         ssize_t n = recvfrom(fd, b, sizeof b, 0, reinterpret_cast<sockaddr*>(&p), &pl);
         if (n <= 0) continue;
         auto r = dnsAnswer({b, size_t(n)});
+        sleep(unsigned(delay));
         if (!r.empty()) sendto(fd, r.data(), r.size(), 0, reinterpret_cast<sockaddr*>(&p), pl);
     }
 }
@@ -235,7 +236,7 @@ int main(int argc, char** argv) {
         six::nl::up("lo");
         std::ofstream("/proc/sys/net/ipv4/ping_group_range") << "0 2147483647";
         std::ofstream("/proc/sys/net/ipv4/ip_unprivileged_port_start") << "80";
-        for (auto ip : {"198.51.100.17", "198.51.100.18", "198.51.100.19", "198.51.100.20", "2001:db8:5::17", "2001:db8:5::18", "2001:db8:5::19"}) six::nl::address("lo", *Addr::parse(ip), ip[0] == '2' ? 128 : 32);
+        for (auto ip : {"198.51.100.17", "198.51.100.18", "198.51.100.19", "198.51.100.20", "198.51.100.21", "2001:db8:5::17", "2001:db8:5::18", "2001:db8:5::19"}) six::nl::address("lo", *Addr::parse(ip), ip[0] == '2' ? 128 : 32);
         six::nl::address("lo", *Addr::parse("fe80::17"), 64);
         for (auto ip : {"198.51.100.17", "2001:db8:5::17"}) std::thread(echoServer, bound(SOCK_STREAM, port, ip)).detach();
     }
@@ -253,8 +254,9 @@ int main(int argc, char** argv) {
         char target[4096];
         if (!realpath("/etc/resolv.conf", target) || mount(resolv.c_str(), target, nullptr, MS_BIND, nullptr)) std::perror("mounting /etc/resolv.conf");
         uint16_t p53 = 53;
-        std::thread(dnsServer, bound(SOCK_DGRAM, p53, "198.51.100.17")).detach();
-        std::thread(dnsServer, bound(SOCK_DGRAM, p53, "fe80::17%lo")).detach();
+        std::thread(dnsServer, bound(SOCK_DGRAM, p53, "198.51.100.17"), 0).detach();
+        std::thread(dnsServer, bound(SOCK_DGRAM, p53, "198.51.100.21"), 2).detach();
+        std::thread(dnsServer, bound(SOCK_DGRAM, p53, "fe80::17%lo"), 0).detach();
         std::thread(dnsOverTcp, bound(SOCK_STREAM, p53, "198.51.100.17")).detach();
         std::thread(refusesOverTcp, bound(SOCK_STREAM, p53, "198.51.100.19")).detach();
         bound(SOCK_DGRAM, p53, "198.51.100.18");  // never answers
@@ -279,7 +281,7 @@ int main(int argc, char** argv) {
         socklen_t n = Addr::parse("2001:db8:5::19", port)->to(ss);
         for (int i = 0; i < 500 && connect(one, reinterpret_cast<sockaddr*>(&ss), n); ++i) usleep(10000);
     }
-    std::thread(dnsServer, bound(SOCK_DGRAM, dnsPort)).detach();
+    std::thread(dnsServer, bound(SOCK_DGRAM, dnsPort), 0).detach();
     std::thread(dnsOverTcp, bound(SOCK_STREAM, dnsPort)).detach();
     std::thread(echoServer, bound(SOCK_STREAM, echoPort)).detach();
     std::string dns = "127.0.0.1:" + std::to_string(dnsPort), echoOnly = std::to_string(echoPort), echo = "127.0.0.1:" + echoOnly;
@@ -312,6 +314,7 @@ int main(int argc, char** argv) {
         {{}, {"bad-socket"}, 0, kFine, ""},
         {{}, {"killed"}, 0, kFine, ""},
         {{"--ignore", "four.test"}, {"any", "four.test"}, 2, "except perhaps what --ignore hides", "Destination has"},
+        {{"--ignore", "Four.Test."}, {"any", "four.test"}, 2, "except perhaps what --ignore hides", "Destination has"},
         {{}, {"reset", "dual.test"}, 0, kFine, "fails in the normal run"},
         {{}, {"closed", "dual.test"}, 0, kFine, "fails in the normal run"},
         {{}, {"scan"}, 2, "contacted more than 1024 addresses", "IPv4 dependenc"},
@@ -398,6 +401,11 @@ int main(int argc, char** argv) {
         {{"--version"}, {"nothing"}, 0, "rssixonly ", "normal run"},
         {{"--help"}, {"nothing"}, 0, "exit code:", "rssixonly: "},
     };
+    {
+        std::vector<std::string> many(80, "::1");  // in one call
+        many.insert(many.begin(), "messages"), many.push_back("::ffff:8.8.8.8");
+        cases.push_back({{}, many, 1, "used directly: 8.8.8.8:7007 (udp)", ""});
+    }
     if (real) {
         // The relay reaches these over the machine's own network.
         cases.push_back({{}, {"any", "real.test"}, 0, kFine, "note:"});
@@ -477,12 +485,13 @@ int main(int argc, char** argv) {
             check("three name servers: one is silent, one refuses and one answers", r.code == 0 && r.out.find("fails in the normal run") == std::string::npos, r.out);
             r = run({tool, "--connect-to", "dual.test=" + echo, "--", probe, "ask4", "dual.test"});
             check("the same, for the check of a name", r.code == 1 && r.out.find("The name does have an AAAA record") != std::string::npos, r.out);
-            for (auto [servers, mode] : {std::pair{"198.51.100.20 198.51.100.17", "any"}, {"fe80::17%lo", "any"}, {"198.51.100.19 198.51.100.17", "tcp-dns"}, {"198.51.100.18 198.51.100.17", "tcp-dns"}}) {
+            for (auto [servers, mode] : {std::pair{"198.51.100.20 198.51.100.17", "any"}, {"fe80::17%lo", "any"}, {"198.51.100.19 198.51.100.17", "tcp-dns"}, {"198.51.100.18 198.51.100.17", "tcp-dns"}, {"no-aaaa 198.51.100.17", "any"}, {"198.51.100.21", "closed"}}) {
                 std::ofstream f(resolv);
                 std::istringstream all(servers);
-                for (std::string ip; all >> ip;) f << "nameserver " << ip << "\n";
+                for (std::string ip; all >> ip;) f << (ip == "no-aaaa" ? "options timeout:9 " : "nameserver ") << ip << "\n";
                 f.close();
-                r = run({tool, "--connect-to", "dual.test=" + echo, "--", probe, mode, "dual.test"});
+                const bool slow = servers == std::string("198.51.100.21");  // this one leads to the other address of a name
+                r = run({tool, "--connect-to", "Dual.Test.=" + echo, "--", probe, mode, slow ? "silent.test" : "dual.test"});
                 check((std::string("name servers ") + servers + ", " + mode).c_str(), r.code == 0 && r.out.find("fails in the normal run") == std::string::npos, r.out);
             }
         }
