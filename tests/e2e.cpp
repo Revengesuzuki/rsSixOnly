@@ -373,7 +373,7 @@ int main(int argc, char** argv) {
         {{"--", "/no/such/command"}, {}, 2, "could not be started", "(exit 126)"},
         {{"--", "/etc"}, {}, 2, "cannot run /etc: Permission denied\nrssixonly: the command already fails in the normal run (exit 126)", ""},
         {{"--", "sh", "-c", "test ! -e /etc/nsswitch.conf || grep '^hosts: files dns$' /etc/nsswitch.conf"}, {}, 2, "neither TCP nor UDP", "fails in the normal run"},
-        {{}, {"nothing"}, 2, "sudo -E env \"PATH=$PATH\" ", "the sandbox ended early", {.confined = true}},
+        {{}, {"nothing"}, 2, "sudo -E /usr/bin/env \"PATH=$PATH\" /", "the sandbox ended early", {.confined = true}},
         {{}, {"kill-group"}, 2, "already fails in the normal run (exit 143)", ""},
         {{}, {"leave"}, 2, "nothing to check", ""},
         {{}, {"local", echoOnly}, 2, "--host-port " + echoOnly + " lets the command reach it", "service answered"},
