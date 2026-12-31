@@ -226,7 +226,7 @@ public:
         const char *u = std::getenv("SUDO_UID"), *g = std::getenv("SUDO_GID");
         if (geteuid() == 0 && u && g &&
             fchown(file_.get(), uid_t(std::atoi(u)), gid_t(std::atoi(g))) != 0)
-            std::cerr << "rssixonly: " << path << " stays owned by root\n";
+            std::cerr << "rssixonly: " << oneLine(path) << " stays owned by root\n";
     }
     void write(const Verdict& v, const Run* normal, const Run* six) {
         if (file_) put(file_.get(), json(v, RSSIXONLY_VERSION, normal, six), "the JSON report");
@@ -391,11 +391,11 @@ int main(int argc, char** argv) {
     try {
         return real(argc, argv, out);
     } catch (const Usage& e) {
-        std::cerr << "rssixonly: " << e.what() << "\n  Usage: rssixonly [options] -- command [args...]\n  rssixonly --help lists the options.\n";
+        std::cerr << "rssixonly: " << oneLine(e.what()) << "\n  Usage: rssixonly [options] -- command [args...]\n  rssixonly --help lists the options.\n";
         return 2;
     } catch (const SetupError& e) {
         problem = std::string("could not check: ") + e.what();
-        std::cerr << "rssixonly: " << problem << "\n";
+        std::cerr << "rssixonly: " << oneLine(problem) << "\n";
         // ENOSPC is what a system says that allows no user namespaces at all.
         bool rights = problem.ends_with(std::strerror(EPERM)) || problem.ends_with(std::strerror(EACCES)) || problem.ends_with(std::strerror(ENOSPC));
         if (geteuid() != 0 && rights) {
@@ -403,11 +403,11 @@ int main(int argc, char** argv) {
             char self[4096];
             ssize_t n = readlink("/proc/self/exe", self, sizeof self);
             std::cerr << "  Some systems do not let normal users create a network. This works there, and the command still runs as you:\n"
-                         "  sudo -E /usr/bin/env \"PATH=$PATH\" " << (n > 0 ? std::string(self, size_t(n)) : argv[0]) << " ...\n";
+                         "  sudo -E /usr/bin/env \"PATH=$PATH\" " << oneLine(n > 0 ? std::string(self, size_t(n)) : argv[0]) << " ...\n";
         }
     } catch (const std::exception& e) {
         problem = e.what();
-        std::cerr << "rssixonly: " << problem << "\n";
+        std::cerr << "rssixonly: " << oneLine(problem) << "\n";
     }
     Verdict v;
     v.unchecked.push_back(problem);

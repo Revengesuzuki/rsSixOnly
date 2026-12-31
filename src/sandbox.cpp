@@ -316,7 +316,7 @@ Fd boundSocket(int type, const Addr& a) {
     execvp(argv[0], argv.data());
     int err = errno;
     sendPacket(ctl, {Tag::NoStart, err, {}, {}});
-    std::fprintf(stderr, "rssixonly: cannot run %s: %s\n", argv[0], std::strerror(err));
+    std::fprintf(stderr, "rssixonly: cannot run %s: %s\n", oneLine(argv[0]).c_str(), std::strerror(err));
     _exit(err == ENOENT ? 127 : 126);
 }
 

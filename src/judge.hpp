@@ -32,6 +32,9 @@ struct Seen {
     int v4 = 0, both = 0, loopback = 0;
 };
 
+// A program that never stops contacting new addresses must not use up the memory.
+inline constexpr size_t kMostRemembered = 100000;
+
 // Everything one run of the command showed.
 struct Run {
     std::map<Event, int> events;

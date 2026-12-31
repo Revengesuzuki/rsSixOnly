@@ -108,6 +108,12 @@ bool Observer::gone(int tid, int sock) const {
            lstat(("/proc/" + std::to_string(tid) + "/fd/" + std::to_string(sock)).c_str(), &st) < 0;
 }
 
+void Observer::count(Event e) {
+    if (run_.events.size() < kMostRemembered) run_.events[std::move(e)]++;
+    else if (auto it = run_.events.find(e); it != run_.events.end()) it->second++;
+    else run_.blind.insert("The program used more than " + std::to_string(kMostRemembered) + " different addresses and ports, the rest was not checked.");
+}
+
 void Observer::record(Act act, int tid, int sock, const Addr& given) {
     int tgid = threadGroup(tid);
     Fd fd = borrow(tgid, tid, sock);
@@ -124,7 +130,7 @@ void Observer::record(Act act, int tid, int sock, const Addr& given) {
     Addr a = given;
     Proto proto = protoOf(fd.get());
     if (proto == Proto::Other) {
-        if (act == Act::Connect || act == Act::Send) run_.events[{act, proto, a.host(), who(tgid, tid)}]++;  // no real port
+        if (act == Act::Connect || act == Act::Send) count({act, proto, a.host(), who(tgid, tid)});  // no real port
         return;
     }
     if (act == Act::Listen) {
@@ -143,7 +149,7 @@ void Observer::record(Act act, int tid, int sock, const Addr& given) {
         // The Listen that follows says more, but there is none if 127.0.0.1 is gone.
         if (act == Act::Bind && !outside && (s != Scope::Loopback || proto != Proto::Tcp)) return;
     }
-    run_.events[{act, proto, a, who(tgid, tid)}]++;
+    count({act, proto, a, who(tgid, tid)});
     if (act == Act::Connect || act == Act::Send) onOutbound_(proto, a);
 }
 

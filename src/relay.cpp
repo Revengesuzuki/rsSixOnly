@@ -52,6 +52,7 @@ namespace {
 
 constexpr size_t kMaxBuffer = 256 * 1024;
 constexpr size_t kMaxDestinations = 1024;
+constexpr size_t kMaxQuestions = 1024;  // at the same time
 constexpr std::chrono::seconds kPatience{4}, kDnsPatience{1};
 
 Fd dial(const Addr& to, int type) {
@@ -112,6 +113,10 @@ void Relay::learn(std::span<const uint8_t> packet) {
     auto m = dns::parse(packet);
     if (!m || m->name.empty()) return;
     if (m->type != dns::kA && m->type != dns::kAaaa) return;
+    if (run_.lookups.size() >= kMostRemembered && !run_.lookups.contains(m->name)) {
+        run_.blind.insert("The program looked up more than " + std::to_string(kMostRemembered) + " names, the rest was not checked.");
+        return;
+    }
     auto& l = run_.lookups[m->name];
     (m->type == dns::kA ? l.askedA : l.askedAaaa) = true;
     if (m->response)
@@ -142,6 +147,7 @@ void Relay::answerDns(int fd, const Addr& at) {
     learn({b, size_t(n)});
     q->first = dns::preferred;
     q->packet.assign(b, b + n);
+    if (questions_.size() >= kMaxQuestions) return failDns(*q);
     questions_.push_back(q);
     if (!askNext(q)) failDns(*q), forget(q);
 }
@@ -352,7 +358,10 @@ void Relay::pump(const std::shared_ptr<Pipe>& p) {
             ssize_t n = recv(p->fd[i].get(), b, sizeof b, 0);
             if (n > 0) {
                 p->buf[i].append(b, size_t(n));
-                if (i == 0 && p->elsewhere()) p->asked.append(b, size_t(n));
+                if (i == 0 && p->elsewhere()) {
+                    p->asked.append(b, size_t(n));
+                    if (p->asked.size() > kMaxBuffer) p->next.clear();  // no questions, so nobody else is asked
+                }
                 if (i == 1 && p->to.port == 53) {
                     p->tap.append(b, size_t(n));
                     // One piece can hold several answers.

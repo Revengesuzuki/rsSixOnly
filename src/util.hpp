@@ -32,6 +32,17 @@ private:
     int fd_ = -1;
 };
 
+// Text from elsewhere, for the terminal: one line, and nothing that a workflow of
+// GitHub takes for a command. It looks for :: after leading spaces and for ##[
+// anywhere in a line.
+inline std::string oneLine(std::string s) {
+    for (char& c : s)
+        if (static_cast<unsigned char>(c) < 32 || c == 127) c = '?';
+    for (size_t i = 0; (i = s.find("##[", i)) != std::string::npos;) s.insert(i + 2, " ");
+    if (size_t i = s.find_first_not_of(' '); i != std::string::npos && s.compare(i, 2, "::") == 0) s.insert(i + 1, " ");
+    return s;
+}
+
 // The network could not be set up, so nothing was checked.
 struct SetupError : std::runtime_error {
     using std::runtime_error::runtime_error;

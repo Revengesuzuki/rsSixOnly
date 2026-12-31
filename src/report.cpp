@@ -3,6 +3,8 @@
 
 #include <cstdio>
 
+#include "util.hpp"
+
 namespace six {
 namespace {
 
@@ -48,7 +50,8 @@ std::string quoted(const std::string& s) {
             char b[8];
             std::snprintf(b, sizeof b, "\\u%04x", c);
             out += b;
-        } else out += plain && c >= 0x80 ? '?' : ch;
+        } else if (c == '[' && out.ends_with("##")) out += "\\u005b";  // see oneLine
+        else out += plain && c >= 0x80 ? '?' : ch;
     }
     return out + "\"";
 }
@@ -110,14 +113,14 @@ void print(std::ostream& o, const Verdict& v) {
     o << "\n";
     auto s = shorten(v);
     for (auto& f : s.findings) {
-        o << title(f.kind) << ": " << f.target << how(f) << "\n";
-        o << "    " << f.who << (f.count > 1 ? ", " + std::to_string(f.count) + " times" : "") << "\n";
-        o << "    " << f.evidence << "\n";
+        o << oneLine(title(f.kind) + (": " + f.target) + how(f)) << "\n";
+        o << oneLine("    " + f.who + (f.count > 1 ? ", " + std::to_string(f.count) + " times" : "")) << "\n";
+        o << oneLine("    " + f.evidence) << "\n";
     }
-    for (auto& r : s.rest) o << "... and " << r << "\n";
-    for (auto& n : v.notes) o << "note: " << n << "\n";
+    for (auto& r : s.rest) o << oneLine("... and " + r) << "\n";
+    for (auto& n : v.notes) o << oneLine("note: " + n) << "\n";
     o << "rssixonly: " << headline(v) << "\n";
-    for (auto& u : v.unchecked) o << (v.code() == 1 ? "  also: " : "  ") << u << "\n";
+    for (auto& u : v.unchecked) o << oneLine((v.code() == 1 ? "  also: " : "  ") + u) << "\n";
 }
 
 std::string json(const Verdict& v, const std::string& version, const Run* normal, const Run* sixOnly) {
@@ -147,6 +150,10 @@ std::string markdown(const Verdict& v) {
     }
     for (auto& u : v.unchecked) out += "- Not checked: " + cell(u) + "\n";
     for (auto& n : v.notes) out += "- Note: " + cell(n) + "\n";
+    if (constexpr size_t kMost = 900000; out.size() > kMost) {  // GitHub takes one megabyte
+        out.resize(out.rfind('\n', kMost) + 1);
+        out += "\nThe rest does not fit here. The report of `--json` has everything.\n";
+    }
     return out + "\n";
 }
 
