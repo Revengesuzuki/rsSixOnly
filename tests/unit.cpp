@@ -18,6 +18,7 @@
 #include "ports.hpp"
 #include "relay.hpp"
 #include "report.hpp"
+#include "same.hpp"
 
 using namespace six;
 
@@ -958,6 +959,85 @@ int main() {
         CHECK(judgeLoss(nullptr, lossy({}, {}, 1, 3), {}).code() == 2);
         ctx.ignore = {"dual.test"};
         CHECK(judgeLoss(&fine, lossy({{0, six}}, {{six, 60}}, 60), ctx).code() == 2);
+    }
+
+    {
+        // --same-answers
+        auto data = [](const std::string& s) { return Answer{Outcome::Data, s, 0}; };
+        auto http = [&](const std::string& body, const std::string& head = "", const std::string& status = "200 OK") { return data("HTTP/1.1 " + status + "\r\n" + head + "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body); };
+        auto same = [](const Round& r) { return compareAnswers(r).same; };
+        const std::string six = kAsker6, four = kAsker4;
+        CHECK(same({http("a"), http("a"), http("a"), http("a")}) == Same::Yes);
+        CHECK(same({http("a"), http("b"), http("b"), http("a")}) == Same::No);
+        CHECK(same({http("a"), http("b"), http("a"), http("b")}) == Same::Yes);  // two workers in turn
+        CHECK(same({http("n 1"), http("n 2"), http("n 3"), http("n 4")}) == Same::Yes);
+        CHECK(same({http("n 1 x"), http("n 2 y"), http("n 3 y"), http("n 4 x")}) == Same::No);
+        CHECK(same({http("a"), http("a", "", "429 No"), http("a", "", "429 No"), http("a", "", "429 No")}) == Same::Unclear);
+        CHECK(same({http("a"), http("a", "", "403 No"), http("a", "", "403 No"), http("a")}) == Same::No);
+        // the address of the one who asks, in all spellings
+        for (std::string s : {six, "[" + six + "]", std::string("2001:0DB8:0051:0100:0000:0000:0000:0066"), std::string("2001:db8:51:100:0:0:0:66"), std::string("2001%3Adb8%3A51%3A100%3A%3A66")})
+            for (std::string f : {four, "::ffff:" + four, std::string("::ffff:c633:6442"), std::string("[0000:0000:0000:0000:0000:ffff:c633:6442]")}) {
+                auto c = compareAnswers({http("<" + f + ":1>"), http("<" + s + ":2>"), http("<" + s + ":3>"), http("<" + f + ":4>")});
+                CHECK(c.same == Same::Yes && c.address);
+            }
+        CHECK(same({http("2001:db8:51:100::661"), http("x"), http("x"), http("2001:db8:51:100::661")}) == Same::No && !compareAnswers({http(four + "1"), http(four + "1"), http(four + "1"), http(four + "1")}).address);
+        CHECK(same({http(four), http("2001"), http("2001"), http(four)}) == Same::No);
+        // headers
+        CHECK(same({http("a", "ETag: 1\r\n"), http("a", "ETag: 2\r\n"), http("a", "ETag: 2\r\n"), http("a", "ETag: 1\r\n")}) == Same::Yes);
+        auto c = compareAnswers({http("a", "K: hunter2\r\n"), http("a", "k:hunter3\r\n"), http("a", "k: hunter3\r\n"), http("a", "K: hunter2\r\n")});
+        CHECK(c.same == Same::No && c.why.find("hunter") == std::string::npos);
+        CHECK(same({http("a", "X: 1\r\n"), http("a"), http("a"), http("a", "X: 1\r\n")}) == Same::No && same({http("a", "X: 1\r\n"), http("a"), http("a"), http("a")}) == Same::Yes);
+        // pieces of different sizes, and one that lies about its size
+        const std::string chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        CHECK(same({http("abcd"), data(chunked + "4\r\nabcd\r\n0\r\n\r\n"), data(chunked + "1\r\na\r\n3\r\nbcd\r\n0\r\n\r\n"), http("abcd")}) == Same::Yes);
+        CHECK(same({data(chunked + "fffffff\r\nab"), data(chunked + "zz"), data(chunked + "4"), data(chunked + "\r\n")}) != Same::No);
+        // content of another length each time
+        c = compareAnswers({http("a b\nhi\n"), http("a\nho\n"), http("a b c\nho\n"), http("a b c d\nhi\n")});
+        CHECK(c.same == Same::No && c.why.find("\"hi\" over IPv4 and \"ho\"") != std::string::npos);
+        c = compareAnswers({http("a b\nhi\n"), http("a\nhi\n"), http("a b c\nhi\n"), http("a b c d\nhi\n")});
+        CHECK(c.same == Same::Yes && c.changing);
+        // the end of a limit that counts for each address, and other numbers
+        CHECK(same({http("reset 1798743394"), http("reset 1798743395"), http("reset 1798743395"), http("reset 1798743394")}) == Same::Yes);
+        CHECK(same({http("n 1798743394"), http("n 1798753395"), http("n 1798753395"), http("n 1798743394")}) == Same::No && same({http("n 12"), http("n 13"), http("n 13"), http("n 12")}) == Same::No);
+        CHECK(same({http("a", "RateLimit-Reset: 9\r\n"), http("a", "RateLimit-Reset: 8\r\n"), http("a", "RateLimit-Reset: 8\r\n"), http("a", "RateLimit-Reset: 9\r\n")}) == Same::Yes);
+        // no answer
+        const Answer refused{Outcome::Refused, "", 0}, closed{Outcome::Closed, "", 0}, silent{Outcome::Silent, "", 0};
+        CHECK(same({refused, refused, refused, refused}) == Same::Unclear && same({closed, closed, closed, closed}) == Same::Unclear);
+        CHECK(same({http("a"), silent, silent, http("a")}) == Same::No && same({http("a"), silent, http("a"), http("a")}) == Same::Unclear);
+        CHECK(complete("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nab") && !complete("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na") && !complete("HTTP/1.1 200 OK\r\n\r\nab"));
+        CHECK(complete("HTTP/1.1 204 No\r\n\r\n") && complete(chunked + "1\r\na\r\n0\r\n\r\n") && !complete(chunked + "1\r\na\r\n") && !complete("220 hi\r\n"));
+        CHECK(request({"a.test", 80, "/x", true}).starts_with("GET /x HTTP/1.1\r\nHost: a.test\r\n") && request({"a.test", 81, "/", true}).find("Host: a.test:81\r\n") != std::string::npos);
+        // the verdict
+        const Round good{http("a"), http("a"), http("a"), http("a")}, other{http("a"), http("b"), http("b"), http("a")};
+        auto asked = [&](std::vector<Round> rounds, bool given = false, uint16_t port = 80) {
+            Asked a{{"localhost", port, "/", given}, std::move(rounds)};
+            a.begun = a.settled = true;
+            return a;
+        };
+        auto verdict = [&](std::vector<Asked> all, Context ctx = {}) {
+            Run r = run({{Act::Listen, T, at("::", 80), p}});
+            r.asked = std::move(all);
+            return judgeSame(r, ctx);
+        };
+        CHECK(verdict({asked({good})}).code() == 0);
+        auto w = verdict({asked({other, other, other})});
+        CHECK(w.code() == 1 && w.findings[0].who == p && w.findings[0].target == "port 80" && json(w, "x", &normal, nullptr).find("\"different-answers\"") != std::string::npos);
+        CHECK(verdict({asked({good, other, other})}).code() == 2);
+        const Round odd{http("a"), closed, http("b"), http("a")};
+        CHECK(verdict({asked({other, odd, other, odd, other})}).code() == 1 && verdict({asked({other, odd, other, odd, odd, odd})}).code() == 2);
+        CHECK(!settled({}) && !settled({other, other}) && settled({other, odd, other, other}) && settled({other, good}) && settled({odd, odd, odd, odd, odd, odd}) && !settled({odd, odd, odd, odd, odd}));
+        const Round nobody{silent, silent, silent, silent};
+        CHECK(verdict({asked({nobody, nobody, nobody})}).code() == 2);
+        CHECK(verdict({asked({nobody, nobody, nobody}), asked({good}, false, 81)}).code() == 0);
+        CHECK(verdict({asked({nobody, nobody, nobody}, true), asked({good}, true, 81)}).code() == 2);
+        CHECK(verdict({}).code() == 2);
+        Context hides;
+        hides.ignore = {":80"};
+        CHECK(verdict({asked({other, other, other})}, hides).code() == 2);
+        Asked cut{{"localhost", 80, "/", false}, {}};
+        CHECK(verdict({cut}).unchecked[0] == "The command ended before port 80 was asked.");
+        cut.begun = cut.six = true;
+        CHECK(verdict({cut}).unchecked[0] == "The command ended while port 80 was asked over IPv6.");
     }
 
     std::printf("%d failed\n", bad);

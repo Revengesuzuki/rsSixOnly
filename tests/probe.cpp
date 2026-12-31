@@ -136,6 +136,41 @@ static int server(int family, int port, bool loopback = false) {
     return listen(fd, 4) ? -1 : fd;
 }
 
+// A web server on port 7009 that treats people with an IPv6 address in some way of its own.
+static int answers(const std::string& kind) {
+    const bool greets = kind == "greets" || kind == "greets-otherwise", inside = kind == "inside";
+    pollfd p[2] = {{kind == "only4" || inside ? -1 : server(AF_INET6, 7009), POLLIN, 0}, {kind == "only6" ? -1 : server(AF_INET, 7009, inside), POLLIN, 0}};
+    int visits = 0;
+    for (;;) {
+        poll(p, 2, -1);
+        for (int i = 0; i < 2; ++i) {
+            if (!(p[i].revents & POLLIN)) continue;
+            sockaddr_storage who{};
+            socklen_t len = sizeof who;
+            int c = accept(p[i].fd, reinterpret_cast<sockaddr*>(&who), &len);
+            char ip[64] = {}, b[2000];
+            getnameinfo(reinterpret_cast<sockaddr*>(&who), len, ip, sizeof ip, nullptr, 0, NI_NUMERICHOST);
+            const bool six = i == 0;
+            std::string out;
+            if (greets) out = "220 ready, visit " + std::to_string(++visits) + (six && kind != "greets" ? " guest" : " member") + "\r\n";
+            else {
+                ssize_t n = recv(c, b, sizeof b, 0);
+                const std::string ask(b, n > 0 ? size_t(n) : 0);
+                if (kind == "dies" && six) return 3;
+                if (!(kind == "hangs-up" && six)) {
+                    std::string text = "visit " + std::to_string(++visits) + " from " + ip + "\n";
+                    if (kind == "cuts") text = "name " + std::string(ip).substr(0, std::string(ip).find(':')) + "\n";
+                    const bool deny = six && (kind == "denies" || (kind == "path" && ask.starts_with("GET /a?b=1 HTTP/1.1\r\nHost: my.test:7009\r\n")));
+                    out = std::string("HTTP/1.1 ") + (deny ? "403 Forbidden" : "200 OK") + "\r\nContent-Length: " + std::to_string(text.size()) +
+                          (six && kind == "header" ? "\r\nX-Secret: 1" : "") + "\r\n\r\n" + text;
+                }
+            }
+            (void)!send(c, out.data(), out.size(), MSG_NOSIGNAL);
+            close(c);
+        }
+    }
+}
+
 // Serves IPv6 on the link-local addresses only, and IPv4 on every address or on
 // those of the machine.
 static int linkLocalServer(bool every4) {
@@ -388,6 +423,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (m == "listen4") return server(AF_INET, 7008) < 0;
+    if (m == "answers") return answers(a);
     if (m == "listen4-udp") {
         sockaddr_in s{};
         s.sin_family = AF_INET;
