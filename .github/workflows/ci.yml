@@ -40,3 +40,12 @@ jobs:
           sudo -E "$RUNNER_TEMP/rssixonly/rssixonly" --host-port 5432 --json "$RUNNER_TEMP/r.json" -- \
             sh -c 'pg_isready -h 127.0.0.1 && curl -sS -o /dev/null https://www.google.com/'
           jq -e '.result == "no-dependency"' "$RUNNER_TEMP/r.json"
+      - name: The released action downloads its program
+        uses: Revengesuzuki/rsSixOnly@v0.4.10
+        with:
+          run: curl -sS -o /dev/null https://www.google.com/
+      # The one that the steps above compiled is not static.
+      - name: It was the file of the release
+        run: |
+          "$RUNNER_TEMP/rssixonly/rssixonly" --version
+          file "$RUNNER_TEMP/rssixonly/rssixonly" | grep 'statically linked'
