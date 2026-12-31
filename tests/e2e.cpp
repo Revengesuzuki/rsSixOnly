@@ -318,6 +318,7 @@ int main(int argc, char** argv) {
         {{}, {"reset", "dual.test"}, 0, kFine, "fails in the normal run"},
         {{}, {"closed", "dual.test"}, 0, kFine, "fails in the normal run"},
         {{}, {"scan"}, 2, "contacted more than 1024 addresses", "IPv4 dependenc"},
+        {{}, {"scan", "53"}, 2, "contacted more than 1024 addresses", "IPv4 dependenc"},
         {{"--dns", "127.0.0.1:1"}, {"any", "dual.test"}, 2, "only asked the name server", ""},
         {{}, {"thread", "dual.test"}, 1, "never looked up: dual.test:7007", "could not be inspected"},
         {{}, {"messages", "::ffff:8.8.8.8"}, 1, "used directly: 8.8.8.8:7007 (udp)", ""},
@@ -471,14 +472,23 @@ int main(int argc, char** argv) {
             s << std::ifstream(path).rdbuf();
             return s.str();
         };
-        std::ofstream(report) << std::string(5000, 'x');
         std::ofstream(page) << "before\n";
-        auto r = run({tool, "--dns", dns, "--connect-to", "dual.test=" + echo, "--json", report, "--", probe, "ask4", "dual.test"}, {.summary = page.c_str()});
+        // The name of a file was forgotten, and --json took the command instead.
+        std::ofstream(report) << "#!/bin/sh\necho precious\n";
+        auto r = run({tool, "--json", report, "--", probe, "nothing"});
+        check("a file that is no report stays as it is", r.code == 2 && r.out.find("it is not a report") != std::string::npos && r.out.find("normal run") == std::string::npos && text(report) == "#!/bin/sh\necho precious\n", r.out + text(report));
+        unlink(report.c_str());
+        r = run({tool, "--dns", dns, "--connect-to", "dual.test=" + echo, "--json", report, "--", probe, "ask4", "dual.test"}, {.summary = page.c_str()});
         struct stat st{};
         stat(report.c_str(), &st);
         const char* user = getenv("SUDO_UID");
         auto json = text(report);
         check("the report in a file", r.code == 1 && json.starts_with("{\n  \"version\"") && json.ends_with("}\n") && st.st_uid == (user ? uid_t(std::atoi(user)) : geteuid()), json);
+        std::ofstream(report, std::ios::app) << std::string(5000, ' ');
+        if (real) (void)!chown(report.c_str(), 1234, 1234);
+        run({tool, "--json", report, "--", probe, "nothing"});
+        stat(report.c_str(), &st);
+        check("a report over an older one", text(report).ends_with("}\n") && text(report).find("could-not-check") != std::string::npos && (!real || st.st_uid == 1234), text(report));
         check("the summary of a workflow", text(page).starts_with("before\n### rsSixOnly: 1 IPv4 dependency\n") && r.out.find("::warning title=IPv6 address never looked up::dual.test:7007 - probe") != std::string::npos, r.out + text(page));
         if (real) {
             r = run({tool, "--connect-to", "dual.test=" + echo, "--", probe, "any", "dual.test"});

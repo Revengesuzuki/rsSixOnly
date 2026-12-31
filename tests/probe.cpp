@@ -294,7 +294,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 1100; ++i) {
             sockaddr_in6 s{};
             s.sin6_family = AF_INET6;
-            s.sin6_port = htons(7007);
+            s.sin6_port = htons(a == "53" ? 53 : 7007);
             inet_pton(AF_INET6, ("2001:db8:6::" + std::to_string(i + 1)).c_str(), &s.sin6_addr);
             int fd = socket(AF_INET6, SOCK_DGRAM, 0);
             (void)!sendto(fd, "x", 1, 0, reinterpret_cast<sockaddr*>(&s), sizeof s);

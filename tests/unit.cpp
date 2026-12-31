@@ -3,6 +3,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <sys/epoll.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -15,6 +16,7 @@
 #include "judge.hpp"
 #include "observer.hpp"
 #include "ports.hpp"
+#include "relay.hpp"
 #include "report.hpp"
 
 using namespace six;
@@ -746,6 +748,30 @@ int main() {
     CHECK(shown.str().find("10.0.0.4:1") != std::string::npos && shown.str().find("10.0.0.5:1") == std::string::npos);
     CHECK(shown.str().find("35 more") != std::string::npos && shown.str().find("40 IPv4 dependencies") != std::string::npos);
     CHECK(json(many, "1", nullptr, nullptr).find("10.0.0.39:1") != std::string::npos);
+
+    {
+        // An event that was already waiting must not reach a new descriptor that got the same number.
+        int one[2], two[2], fresh[2];
+        CHECK(pipe(one) == 0 && pipe(two) == 0 && pipe(fresh) == 0);
+        CHECK(write(one[1], "x", 1) == 1 && write(two[1], "x", 1) == 1);
+        Loop loop;
+        int calls = 0, wrong = 0;
+        auto first = [&](int other) {
+            return [&, other](uint32_t) {
+                if (calls++) return;
+                loop.drop(other);
+                dup2(fresh[0], other);  // closes the old one
+                loop.watch(other, EPOLLIN, [&](uint32_t) { ++wrong; });
+            };
+        };
+        loop.watch(one[0], EPOLLIN, first(two[0]));
+        loop.watch(two[0], EPOLLIN, first(one[0]));
+        loop.turn(0);
+        CHECK(calls == 1 && wrong == 0);
+        CHECK(write(fresh[1], "x", 1) == 1);
+        loop.turn(0);
+        CHECK(wrong == 1);
+    }
 
     std::printf("%d failed\n", bad);
     return bad != 0;
