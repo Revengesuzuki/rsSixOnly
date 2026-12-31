@@ -24,10 +24,11 @@
 #include <sstream>
 
 #include "netlink.hpp"
+#include "same.hpp"
 
 namespace six {
 
-enum class Tag : int { Socket, Signal, Notify, HostPort, Table, Reply, NoStart, Exit, Failed };
+enum class Tag : int { Socket, Ask, Signal, Notify, HostPort, Table, Reply, NoStart, Exit, Failed };
 
 struct Packet {
     Tag tag{};
@@ -326,6 +327,19 @@ void serveSocket(int ctl, const Packet& q) {
     sendPacket(ctl, r, s.get());
 }
 
+// Connects to the command from the address of another machine.
+void serveAsk(int ctl, const Packet& q) {
+    Fd s(socket(q.addr.v6 ? AF_INET6 : AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+    int on = 1;
+    sockaddr_storage from, to;
+    socklen_t fromLen = Addr::parse(q.addr.v6 ? kAsker6 : kAsker4)->to(from), toLen = q.addr.to(to);
+    bool ok = s && (q.addr.v6 ? setsockopt(s.get(), IPPROTO_IPV6, 78 /* IPV6_FREEBIND */, &on, sizeof on) : setsockopt(s.get(), IPPROTO_IP, IP_FREEBIND, &on, sizeof on)) == 0 &&
+              bind(s.get(), reinterpret_cast<sockaddr*>(&from), fromLen) == 0 &&
+              (connect(s.get(), reinterpret_cast<sockaddr*>(&to), toLen) == 0 || errno == EINPROGRESS);
+    if (!ok) s.reset();
+    sendPacket(ctl, {Tag::Reply, ok ? 0 : errno, {}, {}}, s.get());
+}
+
 std::vector<pid_t> children() {
     std::vector<pid_t> out;
     const std::string self = std::to_string(getpid());
@@ -425,6 +439,7 @@ void reapLeftovers() {
                 Packet q;
                 if (!recvPacket(ctl, q)) break;
                 if (q.tag == Tag::Socket) serveSocket(ctl, q);
+                if (q.tag == Tag::Ask) serveAsk(ctl, q);
                 // Ctrl-C goes to a whole process group, here the command's own.
                 if (q.tag == Tag::Signal && running && (q.value != SIGINT || kill(-cmd, SIGINT) != 0)) kill(cmd, q.value);
             }
@@ -483,6 +498,15 @@ Sandbox::~Sandbox() {
 
 Fd Sandbox::outsideSocket(int type, const Addr& a) {
     if (!sendPacket(ctl_.get(), {Tag::Socket, type, a, {}})) return {};
+    return reply();
+}
+
+Fd Sandbox::askingSocket(bool v6, uint16_t port) {
+    if (!sendPacket(ctl_.get(), {Tag::Ask, 0, *Addr::parse(v6 ? kApp6 : kApp4, port), {}})) return {};
+    return reply();
+}
+
+Fd Sandbox::reply() {
     for (;;) {
         Packet p;
         Fd fd;

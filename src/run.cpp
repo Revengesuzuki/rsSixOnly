@@ -9,6 +9,7 @@
 #include <chrono>
 #include <iostream>
 
+#include "asker.hpp"
 #include "observer.hpp"
 #include "relay.hpp"
 
@@ -52,6 +53,8 @@ Run runCommand(const RunOptions& o) {
     loop.watch(box.notifyFd(), EPOLLIN, [&](uint32_t e) {
         if (!(e & EPOLLIN) || !observer.step()) loop.drop(box.notifyFd());
     });
+    std::optional<Asker> asker;
+    if (o.same) asker.emplace(loop, box, o, run);
     int code = -1;
     loop.watch(box.control(), EPOLLIN, [&](uint32_t) { box.readExit(code); });
 
@@ -63,12 +66,13 @@ Run runCommand(const RunOptions& o) {
         auto now = Clock::now();
         if (now - looked >= std::chrono::milliseconds(100)) looked = now, lookAtPorts(box.tables(), run, run.now());
         relay.tick();
+        if (asker && sent == 0 && !ctrlC) asker->tick();
         if (ctrlC && !run.stopped) {
             run.stopped = true, run.stoppedAt = run.now();
             if (early || !isatty(0)) box.signalCommand(SIGINT);  // a terminal has told the command already
         }
-        if (o.stopAfter == 0 && !ctrlC && now - start >= std::chrono::seconds(10)) explainWaiting(run);
-        bool enough = over || (o.stopAfter > 0 && now - start >= std::chrono::seconds(o.stopAfter));
+        if (o.stopAfter == 0 && !o.same && !ctrlC && now - start >= std::chrono::seconds(10)) explainWaiting(run);
+        bool enough = over || (asker && asker->done()) || (o.stopAfter > 0 && now - start >= std::chrono::seconds(o.stopAfter));
         if (enough && sent == 0) {
             box.signalCommand(SIGTERM), sent = 1, asked = now;
             if (!run.stopped) run.stopped = true, run.stoppedAt = run.now();
@@ -76,6 +80,7 @@ Run runCommand(const RunOptions& o) {
         if (sent == 1 && now - asked >= std::chrono::seconds(5)) box.signalCommand(SIGKILL), sent = 2;
     }
     running = 0;
+    asker.reset();
     auto ended = Clock::now();
     if (ctrlC && !run.stopped) run.stopped = true, run.stoppedAt = run.now();
     loop.drop(box.control());

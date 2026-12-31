@@ -62,6 +62,10 @@ void lookAtPorts(const SocketTables& tables, Run& run, double now) {
             else if (!a->v6) loopback.insert(port);
         }
     }
+    auto others = open[0];
+    others.insert(open[1].begin(), open[1].end());
+    for (auto& [proto, port] : others)
+        if (proto == Proto::Tcp) ++run.reachable[port];
     for (auto& p : open[0]) {
         auto& seen = run.open[p];
         ++seen.v4;

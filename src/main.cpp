@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +17,7 @@
 #include "dns.hpp"
 #include "report.hpp"
 #include "run.hpp"
+#include "same.hpp"
 
 namespace {
 
@@ -37,6 +39,11 @@ options:
   --nat64-only         check for such a network alone
   --broken-ipv6        ask something else: whether the command goes back to IPv4,
                        and how fast, where IPv6 packets get lost on the way
+  --same-answers       ask something else: whether a server gives people with an
+                       IPv6 address the same answers. Asks each TCP port that it
+                       opens over IPv4 and over IPv6, and then ends it
+  --ask URL            ask for this, for example http://localhost:8080/login, and
+                       not for / on each port (repeatable, means --same-answers)
   --no-loopback4       remove 127.0.0.1 in the second run too, and report what
                        needed it
   --ignore WHAT        do not report a name, an address or a :port (repeatable)
@@ -50,7 +57,8 @@ options:
 exit code:
   0  outside connections or server ports were seen, none depends on IPv4
   1  at least one IPv4 dependency, or with --broken-ipv6 a connection that
-     goes back to IPv4 never or only after 10 seconds or longer
+     goes back to IPv4 never or only after 10 seconds or longer, or with
+     --same-answers an answer that differs
   2  could not check
 )";
 
@@ -80,6 +88,21 @@ Addr parseTarget(const std::string& option, const std::string& form, const std::
     if (!a) throw Usage(option + " needs " + form + ", got \"" + s + "\"");
     a->port = parsePort(option, s.substr(c + 1));
     return *a;
+}
+
+Question parseUrl(const std::string& s) {
+    if (s.starts_with("https:")) throw Usage("--ask cannot ask over TLS, only over plain HTTP");
+    std::string rest = s.starts_with("http://") ? s.substr(7) : s;
+    const size_t slash = std::min(rest.find('/'), rest.size());
+    Question q{rest.substr(0, slash), 80, slash < rest.size() ? rest.substr(slash) : "/", true};
+    if (auto c = q.host.rfind(':'); c != std::string::npos && !q.host.ends_with(']')) {
+        q.port = parsePort("--ask", q.host.substr(c + 1));
+        q.host.resize(c);
+    }
+    const bool plain = std::ranges::all_of(s, [](unsigned char c) { return c > 32 && c < 127; });
+    if (!plain || q.host.empty() || q.host.find_first_of("@?#") != std::string::npos)
+        throw Usage("--ask needs an address such as http://localhost:8080/login, got \"" + s + "\"");
+    return q;
 }
 
 std::vector<Addr> systemResolvers() {
@@ -285,6 +308,8 @@ int real(int argc, char** argv, Output& out) {
         if (a == "--once") once = true;
         else if (a == "--nat64") both = true;
         else if (a == "--broken-ipv6") lossy = true;
+        else if (a == "--same-answers") o.same = true;
+        else if (a == "--ask") o.same = true, o.ask.push_back(parseUrl(value(a)));
         else if (a == "--nat64-only") ctx.nat64 = true;
         else if (a == "--no-loopback4") loopback4 = false;
         else if (a == "--for") {
@@ -310,6 +335,8 @@ int real(int argc, char** argv, Output& out) {
     if (o.sandbox.command.empty()) throw Usage("no command given");
     if (both && ctx.nat64) throw Usage("--nat64 and --nat64-only do not go together");
     if (lossy && (both || ctx.nat64 || !loopback4)) throw Usage("--broken-ipv6 does not go together with " + std::string(both ? "--nat64" : ctx.nat64 ? "--nat64-only" : "--no-loopback4"));
+    if (o.same && (lossy || both || ctx.nat64 || !loopback4))
+        throw Usage("--same-answers does not go together with " + std::string(lossy ? "--broken-ipv6" : both ? "--nat64" : ctx.nat64 ? "--nat64-only" : "--no-loopback4"));
     if (!jsonFile.empty()) out.open(jsonFile);
     for (uint16_t port : hostPorts)
         for (auto& a : hostListeners(port)) o.sandbox.hostPorts.push_back(a);
@@ -334,6 +361,17 @@ int real(int argc, char** argv, Output& out) {
         if (interrupted()) throw std::runtime_error("could not check: interrupted");
         return r;
     };
+    if (o.same) {
+        std::cerr << "rssixonly: run in which the command is asked over IPv4 and IPv6\n";
+        o.sandbox.ipv4 = true;
+        o.sandbox.hosts = files.hosts(true, true);
+        const Run r = run();
+        const Verdict v = judgeSame(r, ctx);
+        std::fflush(stdout);
+        print(std::cerr, v);
+        out.write(v, &r, nullptr);
+        return v.code();
+    }
     std::optional<Run> normal, spare;
     if (!once) {
         std::cerr << "rssixonly: normal run\n";

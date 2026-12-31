@@ -451,7 +451,7 @@ void compare(Verdict& v, const Verdict& there, const Run& r, bool works) {
                 for (auto& [e, n] : r.events)
                     if (e.addr.v6 && e.proto == f.proto && Judge::opens(e) && f.target == "port " + std::to_string(e.addr.port)) f.nat64 = false;
                 break;
-            case Kind::NameServer: case Kind::NoFallback: case Kind::SlowFallback: break;
+            case Kind::NameServer: case Kind::NoFallback: case Kind::SlowFallback: case Kind::OtherAnswer: break;
             case Kind::Loopback: case Kind::NoLoopback: case Kind::OwnAddress:
                 if (works) f.nat64 = false, f.nat64Why = "The command works there.";
                 else if (there.unexplained) f.nat64 = true;
@@ -487,6 +487,7 @@ const char* title(Kind k) {
         case Kind::OwnAddress: return "IPv4 address of this machine needed";
         case Kind::NoFallback: return "Never goes back to IPv4";
         case Kind::SlowFallback: return "Goes back to IPv4 late";
+        case Kind::OtherAnswer: return "Answers differently over IPv6";
     }
     return "";
 }

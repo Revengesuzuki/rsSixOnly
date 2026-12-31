@@ -35,6 +35,8 @@ public:
     int control() const { return ctl_.get(); }
     // A socket in the outside namespace bound to a, listening if it is TCP.
     Fd outsideSocket(int type, const Addr& a);
+    // A connection from another machine to a port of the command, on its way.
+    Fd askingSocket(bool v6, uint16_t port);
     // Where the kernel lists the sockets of the command.
     const SocketTables& tables() const { return tables_; }
     // The listening sockets for hostPorts, in the namespace of the command.
@@ -46,6 +48,7 @@ public:
     void signalCommand(int sig);
 
 private:
+    Fd reply();
     void note(const struct Packet& p);
     Fd ctl_, notify_;
     std::vector<std::pair<Addr, Fd>> hostSockets_;

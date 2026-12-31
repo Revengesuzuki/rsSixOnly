@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <array>
 #include <chrono>
 #include <map>
 #include <optional>
@@ -43,12 +44,39 @@ struct Attempt {
     Addr to;
 };
 
+// What came back when a server was asked, and after how many seconds it began.
+enum class Outcome { Refused, Silent, Closed, Data };
+struct Answer {
+    Outcome outcome = Outcome::Refused;
+    std::string text;
+    double seconds = 0;
+};
+using Round = std::array<Answer, 4>;  // over IPv4, IPv6, IPv6 and IPv4
+
+struct Question {
+    std::string host;
+    uint16_t port;
+    std::string path;
+    bool given;  // with --ask
+};
+
+struct Asked {
+    Question question;
+    std::vector<Round> rounds;
+    bool begun = false, settled = false;
+    bool lost = false;     // the round at hand got no answer once
+    bool six = false;      // over which protocol it was asked then, or last
+    double firstByte = 0;  // of the answer at hand
+};
+
 // Everything one run of the command showed.
 struct Run {
     std::map<Event, int> events;
     std::map<std::string, Lookup> lookups;
     std::set<uint16_t> tcpBound;  // ports asked for by number
     std::map<std::pair<Proto, uint16_t>, Seen> open;
+    std::map<uint16_t, int> reachable;            // TCP ports that others can reach, and how often each was seen so
+    std::vector<Asked> asked;
     std::set<Addr> udpArrived;    // destinations that really got a datagram
     std::set<Addr> refused6;      // refused the relay over IPv6, answered over IPv4
     std::vector<Attempt> attempts;   // in their order
@@ -70,7 +98,7 @@ struct Known {
     std::optional<bool> hasA, hasAaaa;
 };
 
-enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address, Refused, NameServer, Loopback, NoLoopback, OwnAddress, NoFallback, SlowFallback };
+enum class Kind { Literal, NoAaaaQuery, AaaaIgnored, Listener, NoIpv6Address, Refused, NameServer, Loopback, NoLoopback, OwnAddress, NoFallback, SlowFallback, OtherAnswer };
 
 struct Finding {
     Kind kind;
@@ -92,6 +120,7 @@ struct Verdict {
     int seen6 = 0;
     bool unexplained = false;            // fails without IPv4, and no finding says why
     bool loss = false;                   // about a network that loses IPv6 packets
+    bool same = false;         // about the answers of a server
     bool compared = false;               // the findings know about NAT64
     bool recovers = false;               // the same, but works with an IPv4 address that leads nowhere
     int code() const { return !findings.empty() ? 1 : !unchecked.empty() ? 2 : 0; }

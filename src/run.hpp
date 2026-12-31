@@ -14,6 +14,8 @@ struct RunOptions {
     std::vector<Addr> resolvers;             // the machine's own DNS servers, port 53
     std::map<std::string, Addr> connectTo;   // --connect-to NAME=ADDR:PORT
     bool nat64 = false;                      // DNS64 and a NAT64 gateway, only without IPv4
+    bool same = false;                  // ask the servers of the command over both protocols
+    std::vector<Question> ask;          // --ask, or else every port
     int stopAfter = 0;                       // --for, in seconds
 };
 
