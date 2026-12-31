@@ -35,5 +35,5 @@ runs:
         RSSIXONLY_OPTIONS: ${{ inputs.options }}
       # sudo only builds the network. The command runs as the normal user.
       run: |
-        read -r -a options <<< "$RSSIXONLY_OPTIONS"
+        read -r -d "" -a options <<< "$RSSIXONLY_OPTIONS" || true  # they can be on several lines
         sudo -E env "PATH=$PATH" "$RUNNER_TEMP/rssixonly/rssixonly" "${options[@]}" -- bash -c "$RSSIXONLY_RUN"
