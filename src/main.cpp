@@ -91,17 +91,19 @@ Addr parseTarget(const std::string& option, const std::string& form, const std::
 }
 
 Question parseUrl(const std::string& s) {
-    if (s.starts_with("https:")) throw Usage("--ask cannot ask over TLS, only over plain HTTP");
-    std::string rest = s.starts_with("http://") ? s.substr(7) : s;
-    const size_t slash = std::min(rest.find('/'), rest.size());
-    Question q{rest.substr(0, slash), 80, slash < rest.size() ? rest.substr(slash) : "/", true};
-    if (auto c = q.host.rfind(':'); c != std::string::npos && !q.host.ends_with(']')) {
+    const std::string scheme = plainName(s.substr(0, 7));
+    if (scheme.starts_with("https:")) throw Usage("--ask cannot ask over TLS, only over plain HTTP");
+    // What follows a # is for the browser alone.
+    const std::string whole = s.substr(0, s.find('#')), rest = scheme == "http://" ? whole.substr(7) : whole;
+    const size_t path = std::min(rest.find_first_of("/?"), rest.size());
+    Question q{rest.substr(0, path), 80, (path < rest.size() && rest[path] == '/' ? "" : "/") + rest.substr(path), true};
+    if (auto c = q.host.rfind(':'); c != std::string::npos && !q.host.ends_with(']') && !q.host.ends_with(':')) {
         q.port = parsePort("--ask", q.host.substr(c + 1));
         q.host.resize(c);
     }
     const bool plain = std::ranges::all_of(s, [](unsigned char c) { return c > 32 && c < 127; });
     if (s.size() > 8000) throw Usage("--ask takes addresses of up to 8000 characters");
-    if (!plain || q.host.empty() || q.host.find_first_of("@?#") != std::string::npos)
+    if (!plain || q.host.empty() || q.host.find('@') != std::string::npos || q.host.ends_with(':'))
         throw Usage("--ask needs an address such as http://localhost:8080/login, got \"" + s + "\"");
     return q;
 }
@@ -204,13 +206,8 @@ public:
         return dir_ + "/hosts";
     }
     ~Files() { clear(); }
-    void clear() {
-        unlink((dir_ + "/hosts").c_str());
-        unlink(resolv(true).c_str());
-        unlink(resolv(false).c_str());
-        unlink((dir_ + "/nsswitch.conf").c_str());
-        rmdir(dir_.c_str());
-    }
+    void clear() { removeFolder(dir_); }
+    const std::string& folder() const { return dir_; }
     // With both name servers, or with the IPv6 one alone, as an IPv6-only network
     // has it. Some programs give up when one of the servers cannot be reached.
     std::string resolv(bool both) const { return dir_ + (both ? "/resolv.conf" : "/resolv6.conf"); }
@@ -357,6 +354,7 @@ int real(int argc, char** argv, Output& out) {
     // that a program asks nobody else.
     o.sandbox.resolvConf = files.resolv(true);
     o.sandbox.nsswitch = files.nss();
+    o.sandbox.folder = files.folder();
     auto run = [&] {
         Run r = runCommand(o);
         if (interrupted()) throw std::runtime_error("could not check: interrupted");

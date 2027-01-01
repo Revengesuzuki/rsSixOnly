@@ -31,7 +31,7 @@ private:
     Fd fd_;
     bool connected_ = false, sent_ = false, done_ = false;
     std::string text_;
-    Clock::time_point since_, last_, idle_ = Clock::now();
+    Clock::time_point since_, first_, last_, idle_ = Clock::now();
 };
 
 }  // namespace six

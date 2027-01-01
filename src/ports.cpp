@@ -42,6 +42,7 @@ std::optional<Addr> address(const std::string& hex, bool v6) {
 
 void lookAtPorts(const SocketTables& tables, Run& run, double now) {
     std::set<std::pair<Proto, uint16_t>> open[2], loopback;
+    std::set<uint16_t> inside;
     for (size_t i = 0; i < tables.size(); ++i) {
         if (!tables[i]) return;
         bool udp = i >= 2;
@@ -60,12 +61,15 @@ void lookAtPorts(const SocketTables& tables, Run& run, double now) {
             std::pair port{udp ? Proto::Udp : Proto::Tcp, a->port};
             if (a->reachable()) open[a->v6].insert(port);
             else if (!a->v6) loopback.insert(port);
+            if (!udp && a->scope() == Scope::Loopback) inside.insert(a->port);
         }
     }
     auto others = open[0];
     others.insert(open[1].begin(), open[1].end());
     for (auto& [proto, port] : others)
         if (proto == Proto::Tcp) ++run.reachable[port];
+    for (uint16_t port : inside)
+        if (!others.contains({Proto::Tcp, port})) ++run.inside[port];
     for (auto& p : open[0]) {
         auto& seen = run.open[p];
         ++seen.v4;

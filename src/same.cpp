@@ -23,6 +23,22 @@ bool alnum(char c) { return (c >= '0' && c <= '9') || (lower(c) >= 'a' && lower(
 // Takes the place of an address in an answer.
 const std::string kSomebody = "<address>";
 
+// The whole address as one decimal number.
+std::string decimal(const Addr& a, bool turned) {
+    std::vector<uint8_t> bytes(a.ip.begin(), a.ip.begin() + (a.v6 ? 16 : 4));
+    if (turned) std::ranges::reverse(bytes);
+    std::string out;
+    while (std::ranges::any_of(bytes, [](uint8_t b) { return b != 0; })) {
+        int rest = 0;
+        for (auto& b : bytes) {
+            const int n = rest << 8 | b;
+            b = uint8_t(n / 10), rest = n % 10;
+        }
+        out.insert(out.begin(), char('0' + rest));
+    }
+    return out;
+}
+
 // Every way in which programs write the addresses of the two machines.
 const std::vector<std::string>& spellings() {
     static const std::vector<std::string> all = [] {
@@ -41,13 +57,33 @@ const std::vector<std::string>& spellings() {
                     std::snprintf(b, sizeof b, "%x", a.ip[i] << 8 | a.ip[i + 1]);
                     whole += (i ? ":" : "") + std::string(b);
                 }
-                for (auto& s : {full, whole, plain, std::string(text)}) out.push_back(s);
+                std::string backwards;
+                for (size_t i = plain.size(); i-- > 0;) backwards += std::string(1, plain[i]) + (i ? "." : "");
+                for (auto& s : {full, whole, plain, "0x" + plain, std::string(text), backwards, backwards + ".ip6.arpa", decimal(a, false)}) out.push_back(s);
             } else {
                 std::snprintf(b, sizeof b, "::ffff:%x:%x", a.ip[0] << 8 | a.ip[1], a.ip[2] << 8 | a.ip[3]);
                 const std::string hex = std::string(b).substr(7);
                 for (auto& s : {"0000:0000:0000:0000:0000:ffff:" + hex, "0:0:0:0:0:ffff:" + hex, std::string("0000:0000:0000:0000:0000:ffff:") + text, std::string("0:0:0:0:0:ffff:") + text, std::string("::ffff:") + text, std::string(b), std::string(text)}) out.push_back(s);
+                const std::string backwards = std::to_string(a.ip[3]) + "." + std::to_string(a.ip[2]) + "." + std::to_string(a.ip[1]) + "." + std::to_string(a.ip[0]);
+                out.push_back(backwards), out.push_back(backwards + ".in-addr.arpa");
+                // As one number, in both orders of the bytes, and as programs show it that have no unsigned ones.
+                for (bool turned : {false, true}) {
+                    uint32_t n = 0;
+                    for (size_t i = 0; i < 4; ++i) n = n << 8 | a.ip[turned ? 3 - i : i];
+                    std::snprintf(b, sizeof b, "%08x", n);
+                    out.push_back(b), out.push_back("0x" + std::string(b));
+                    out.push_back(decimal(a, turned));
+                    if (n >> 31) out.push_back(std::to_string(int32_t(n)));
+                }
             }
         }
+        // ip-198-51-100-66 and the like in names of machines and files.
+        for (size_t i = 0, n = out.size(); i < n; ++i)
+            for (char c : {'-', '_'}) {
+                if (out[i].find_first_of(".:") == std::string::npos || out[i].ends_with("arpa")) continue;
+                out.push_back(out[i]);
+                std::ranges::replace_if(out.back(), [](char x) { return x == '.' || x == ':'; }, c);
+            }
         // In links, a colon is often written as %3A.
         for (size_t i = 0, n = out.size(); i < n; ++i) {
             std::string s;
@@ -60,27 +96,91 @@ const std::vector<std::string>& spellings() {
     return all;
 }
 
+bool digit(char c) { return c >= '0' && c <= '9'; }
+
+// Servers that protect their visitors write 198.51.100.0, 198.51.100.xxx or
+// 2001:db8:51::, often with the length of the network. How many characters such an
+// address has at i, or 0. s is in lower case.
+size_t shortened(const std::string& s, size_t i) {
+    auto at = [&](size_t k) { return k < s.size() ? s[k] : '\0'; };
+    auto has = [&](size_t k, const char* what) { return s.compare(k, std::char_traits<char>::length(what), what) == 0; };
+    size_t k = i + (has(i, "::ffff:") ? 7 : 0);
+    if (has(k, "198.51.")) {
+        k += 7;
+        for (int group = 3; group <= 4; ++group) {
+            size_t n = 0;
+            const char c = at(k);
+            while (n < 3 && (digit(c) ? digit(at(k + n)) : (c == 'x' || c == '*') && at(k + n) == c)) ++n;
+            const std::string text = s.substr(k, n);
+            if (n == 0 || (digit(c) && (std::stoi(text) > 255 || (group == 3 && text != "100" && text != "0")))) return 0;
+            k += n;
+            if (group == 3) {
+                if (at(k) != '.' || (!digit(at(k + 1)) && at(k + 1) != 'x' && at(k + 1) != '*')) break;
+                ++k;
+            }
+        }
+        if (alnum(at(k)) || at(k) == '*' || (at(k) == '.' && alnum(at(k + 1)))) return 0;
+        return k - i;
+    }
+    k = i;
+    auto colon = [&](size_t j) -> size_t { return at(j) == ':' ? 1 : has(j, "%3a") ? 3 : 0; };
+    for (const char* part : {"2001", "db8"}) {
+        if (part[0] == 'd' && at(k) == '0') ++k;
+        if (!has(k, part)) return 0;
+        k += part[0] == 'd' ? 3 : 4;
+        if (part[0] == '2') {
+            if (!colon(k)) return 0;
+            k += colon(k);
+        }
+    }
+    if (alnum(at(k))) return 0;
+    size_t last = 0, colons = 0;  // at the end: how long the last one is, and how many
+    for (;;) {
+        const char c = at(k);
+        if (size_t n = colon(k)) last = n, ++colons, k += n;
+        else if (digit(c) || (c >= 'a' && c <= 'f') || c == 'x' || c == '*') last = colons = 0, ++k;
+        else break;
+    }
+    if (colons % 2) k -= last;  // a colon after the address
+    return alnum(at(k)) ? 0 : k - i;
+}
+
+// The length of a network after an address, as in /24. JSON can have \/ there.
+size_t networkLength(const std::string& s, size_t i) {
+    size_t k = i;
+    if (k < s.size() && s[k] == '\\') ++k;
+    if (s.compare(k, 3, "%2f") == 0) k += 3;
+    else if (k < s.size() && s[k] == '/') ++k;
+    else return 0;
+    size_t n = 0;
+    while (k + n < s.size() && digit(s[k + n])) ++n;
+    return n == 0 || n > 3 || (k + n < s.size() && alnum(s[k + n])) ? 0 : k + n - i;
+}
+
 // Takes out the addresses. An address has to stand alone: 198.51.100.66 is not
 // in 198.51.100.661.
 std::string withoutAddresses(const std::string& s, bool& found) {
     const std::string low = lower(s);
     std::string out;
     for (size_t i = 0; i < s.size();) {
-        const std::string* hit = nullptr;
-        if (i == 0 || !alnum(s[i - 1]))
+        size_t hit = 0;
+        if (i == 0 || !alnum(s[i - 1])) {
             for (auto& a : spellings())
-                if (low.compare(i, a.size(), a) == 0 && (i + a.size() == s.size() || !alnum(s[i + a.size()]))) {
-                    hit = &a;
+                if (low[i] == a[0] && low.compare(i, a.size(), a) == 0 && (i + a.size() == s.size() || !alnum(s[i + a.size()]))) {
+                    hit = a.size();
                     break;
                 }
+            if (!hit) hit = shortened(low, i);
+        }
         if (!hit) {
             out += s[i++];
             continue;
         }
         found = true;
-        i += hit->size();
+        i += hit;
         // An IPv6 address with a port is in brackets.
         if (out.ends_with('[') && i < s.size() && s[i] == ']') out.pop_back(), ++i;
+        i += networkLength(low, i);
         out += kSomebody;
     }
     return out;
@@ -111,7 +211,19 @@ std::string unchunked(const std::string& s) {
     return out;
 }
 
-Parts split(const std::string& s) {
+// Where the answer itself begins. A server can send others first, such as 103 Early Hints.
+size_t afterHints(const std::string& s) {
+    size_t at = 0;
+    while (s.compare(at, 5, "HTTP/") == 0 && s.compare(at + std::min<size_t>(8, s.size() - at), 2, " 1") == 0) {
+        const size_t end = s.find("\r\n\r\n", at);
+        if (end == std::string::npos || end + 4 == s.size()) break;
+        at = end + 4;
+    }
+    return at;
+}
+
+Parts split(const std::string& all) {
+    const std::string s = all.substr(afterHints(all));
     Parts p;
     size_t end = s.find("\r\n\r\n"), skip = 4;
     if (size_t bare = s.find("\n\n"); bare < end) end = bare, skip = 2;
@@ -245,7 +357,8 @@ std::string request(const Question& q) {
            "\r\nUser-Agent: rssixonly\r\nAccept: */*\r\nConnection: close\r\n\r\n";
 }
 
-bool complete(const std::string& s) {
+bool complete(const std::string& all) {
+    const std::string s = all.substr(afterHints(all));
     size_t end = s.find("\r\n\r\n");
     if (!s.starts_with("HTTP/") || end == std::string::npos) return false;
     const std::string head = lower(s.substr(0, end + 2));
@@ -302,6 +415,12 @@ Compared compareAnswers(const Round& r) {
         if (compareText({p[0].headers[name], p[1].headers[name], p[2].headers[name], p[3].headers[name]}).differs)
             return c.same = Same::No, c.why = "The header " + name.substr(0, 60) + " has another value over IPv6 than over IPv4.", c;
     }
+    // Whether it went on for longer than anybody wants to read.
+    bool late[4];
+    for (size_t i = 0; i < 4; ++i) late[i] = r[i].cut && r[i].text.size() < kMostText;
+    if (late[0] != late[3] || late[1] != late[2]) return c.why = "its answers do not end in time each time", c;
+    if (late[0] != late[1])
+        return c.same = Same::No, c.why = std::string("The answer over ") + (late[0] ? "IPv4" : "IPv6") + " did not end within 10 seconds, and the one over " + (late[0] ? "IPv6" : "IPv4") + " did.", c;
     auto d = compareText({p[0].content, p[1].content, p[2].content, p[3].content});
     if (d.differs) return differ("The first line of the content that differs is", d.four, d.six);
     c.same = Same::Yes;
@@ -337,14 +456,19 @@ Verdict judgeSame(const Run& r, const Context& ctx) {
         for (auto& [e, n] : r.events)
             if (e.act == Act::Listen && e.addr.port == a.question.port) who = e.who;
         if (!a.settled) {
-            const std::string why = r.stopped || !a.begun ? "The command ended before " + where + " was asked." : "The command ended while " + where + " was asked over " + (a.six ? "IPv6." : "IPv4.");
-            v.unchecked.push_back(why);
+            const uint16_t p = a.question.port;
+            const bool open = r.reachable.contains(p) || std::ranges::any_of(r.events, [&](auto& x) { return x.first.act == Act::Listen && x.first.addr.port == p && x.first.addr.reachable(); });
+            const std::string why = !open && r.inside.contains(p) ? "Port " + std::to_string(p) + " is open on 127.0.0.1 or ::1 alone. Other machines cannot reach it, so nobody could ask. Let the server listen on all addresses."
+                                    : !open                       ? "The command did not open port " + std::to_string(p) + ", so nobody could ask there."
+                                    : r.stopped || !a.begun ? "The command ended before " + where + " was asked." : "The command ended while " + where + " was asked over " + (a.six ? "IPv6." : "IPv4.");
+            if (std::ranges::find(v.unchecked, why) == v.unchecked.end()) v.unchecked.push_back(why);
             continue;
         }
         const Compared c = compareAnswers(a.rounds.back());
         double wait[2] = {1e9, 1e9};
         for (auto& round : a.rounds)
-            for (size_t i = 0; i < 4; ++i) wait[i == 1 || i == 2] = std::min(wait[i == 1 || i == 2], round[i].seconds);
+            for (size_t i = 0; i < 4; ++i)
+                if (round[i].outcome == Outcome::Data) wait[i == 1 || i == 2] = std::min(wait[i == 1 || i == 2], round[i].seconds);
         if (c.same == Same::No && differences(a.rounds) == kSteady)
             v.findings.push_back({Kind::OtherAnswer, where, Proto::Tcp, who, c.why, kSteady});
         else if (c.same == Same::Yes) {
@@ -352,7 +476,7 @@ Verdict judgeSame(const Run& r, const Context& ctx) {
             if (!c.error.empty()) v.notes.push_back(where + ", " + who + ": each answer was " + shown(c.error) + ", so little was compared. --ask names an address that the server knows.");
             if (c.changing) v.notes.push_back(where + ", " + who + ": the content is another one each time, so only lines that never change were compared.");
         } else {
-            const std::string why = "Not compared: " + where + ", " + who + ". Asked " + std::to_string(a.rounds.size() * 4) + " times, " +
+            const std::string why = "Not compared: " + where + ", " + who + ". Asked " + (a.rounds.back()[3].outcome == Outcome::Silent && a.rounds.size() == 1 ? "over both protocols, " : std::to_string(a.rounds.size() * 4) + " times, ") +
                                     (c.same == Same::No ? "and a difference did not come back each time" : c.why) + ".";
             (a.question.given ? v.unchecked : unclear).push_back(why);
         }

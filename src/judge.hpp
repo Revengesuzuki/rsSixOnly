@@ -65,8 +65,8 @@ struct Asked {
     Question question;
     std::vector<Round> rounds;
     bool begun = false, settled = false;
-    bool lost = false;     // the round at hand got no answer once
-    bool six = false;      // over which protocol it was asked then, or last
+    bool lost = false;     // the last question got no answer
+    bool six = false;      // over which protocol it was asked last, or first without an answer
     double firstByte = 0;  // of the answer at hand
 };
 
@@ -77,6 +77,7 @@ struct Run {
     std::set<uint16_t> tcpBound;  // ports asked for by number
     std::map<std::pair<Proto, uint16_t>, Seen> open;
     std::map<uint16_t, int> reachable;            // TCP ports that others can reach, and how often each was seen so
+    std::map<uint16_t, int> inside;               // and on 127.0.0.1 or ::1 alone
     std::vector<Asked> asked;
     std::set<Addr> udpArrived;    // destinations that really got a datagram
     std::set<Addr> refused6;      // refused the relay over IPv6, answered over IPv4

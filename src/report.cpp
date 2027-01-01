@@ -33,14 +33,8 @@ const char* id(Kind k) {
 }
 
 bool utf8(const std::string& s) {
-    for (size_t i = 0; i < s.size();) {
-        unsigned char c = static_cast<unsigned char>(s[i]);
-        size_t n = c < 0x80 ? 1 : c >= 0xc2 && c < 0xe0 ? 2 : c >= 0xe0 && c < 0xf0 ? 3 : c >= 0xf0 && c < 0xf5 ? 4 : 0;
-        if (n == 0 || i + n > s.size()) return false;
-        for (size_t k = 1; k < n; ++k)
-            if ((static_cast<unsigned char>(s[i + k]) & 0xc0) != 0x80) return false;
-        i += n;
-    }
+    for (size_t i = 0, n; i < s.size(); i += n)
+        if ((n = letter(s, i)) == 0) return false;
     return true;
 }
 
@@ -74,9 +68,9 @@ std::string runJson(const Run* r) {
 // Program and host names must not turn into markup or links.
 std::string cell(const std::string& s) {
     std::string out;
-    for (char c : s) {
+    for (char c : readable(s)) {
         if (std::string_view("|<>&*_`[]\\~.@#:").find(c) != std::string_view::npos) out += "&#" + std::to_string(int(c)) + ";";
-        else out += static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
+        else out += c;
     }
     return out;
 }

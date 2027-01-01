@@ -17,7 +17,7 @@ constexpr size_t kMostPorts = 50;
 constexpr int kLooks = 5;            // a port has to stay open that often, ten times a second
 constexpr auto kGreeting = 500ms;    // servers that speak first do it by then
 constexpr auto kPatience = 10s;      // for an answer
-constexpr auto kPause = 1s;          // this much silence ends an answer without a length
+constexpr auto kPause = 1s;          // this much silence ends an answer that is not HTTP
 constexpr auto kLongest = 10s;       // for an answer that goes on and on
 constexpr auto kOtherPorts = 2s;     // for more ports to come up
 constexpr auto kNoPort = 60s;        // for the first one
@@ -46,7 +46,7 @@ void Asker::tick() {
         if (!connected_) {
             if (now - since_ >= kPatience) end(Outcome::Silent);
         } else if (!sent_) {
-            if (now - since_ >= kLongest) return end(Outcome::Data, true);
+            if (!text_.empty() && now - first_ >= kLongest) return end(Outcome::Data, true);
             if (!text_.empty() ? now - last_ >= kPause : now - since_ >= kGreeting) {
                 if (!text_.empty()) return end(Outcome::Data);
                 const std::string ask = request(run_.asked[at_].question);
@@ -55,10 +55,13 @@ void Asker::tick() {
                 (void)!send(fd_.get(), ask.data(), ask.size(), MSG_NOSIGNAL);
                 last_ = since_ = now;
             }
-        } else if (!text_.empty() && now - since_ >= kLongest) {
+        } else if (text_.empty()) {
+            if (now - since_ >= kPatience) end(Outcome::Silent);
+        } else if (now - first_ >= kLongest) {
             end(Outcome::Data, true);
-        } else if (!text_.empty() ? now - last_ >= kPause : now - last_ >= kPatience) {
-            end(text_.empty() ? Outcome::Silent : Outcome::Data);
+        } else if (now - last_ >= kPause && !text_.starts_with("HTTP/")) {
+            // HTTP says where an answer ends, if only by closing the connection.
+            end(Outcome::Data);
         }
         return;
     }
@@ -82,13 +85,16 @@ void Asker::tick() {
     }
     const bool all = !run_.asked.empty() && std::ranges::all_of(run_.asked, [](auto& a) { return a.settled; });
     done_ = all ? !o_.ask.empty() || now - idle_ >= kOtherPorts : now - idle_ >= kNoPort;
-    if (run_.asked.empty() && run_.reachable.empty())
-        done_ |= std::ranges::any_of(run_.open, [](auto& p) { return p.first.first == Proto::Tcp && p.second.loopback >= kInside; });
+    auto inside = [&](uint16_t port) {
+        auto it = run_.inside.find(port);
+        return it != run_.inside.end() && it->second >= kInside && !run_.reachable.contains(port);
+    };
+    if (run_.asked.empty() && run_.reachable.empty()) done_ |= std::ranges::any_of(run_.inside, [&](auto& p) { return inside(p.first); });
+    else if (!all && !run_.asked.empty()) done_ |= std::ranges::all_of(run_.asked, [&](auto& a) { return a.settled || inside(a.question.port); });
 }
 
 void Asker::begin() {
     auto& a = run_.asked[at_];
-    if (turn_ == 0) a.lost = false;
     const bool six = turn_ == 1 || turn_ == 2;
     if (!a.lost) a.six = six;
     text_.clear();
@@ -115,7 +121,7 @@ void Asker::ready() {
     ssize_t n = recv(fd_.get(), b, sizeof b, 0);
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
     if (n > 0) {
-        if (text_.empty()) run_.asked[at_].firstByte = std::chrono::duration<double>(now - since_).count();
+        if (text_.empty()) first_ = now, run_.asked[at_].firstByte = std::chrono::duration<double>(now - since_).count();
         text_.append(b, size_t(n));
         last_ = now;
         if (text_.size() < kMostText && !(sent_ && complete(text_))) return;
@@ -130,8 +136,10 @@ void Asker::ready() {
 void Asker::end(Outcome o, bool cut) {
     if (fd_) loop_.drop(fd_.get());
     fd_.reset();
-    run_.asked[at_].lost |= o != Outcome::Data;
+    run_.asked[at_].lost = o != Outcome::Data;  // the first of several shows where the server died
     round_[size_t(turn_)] = {o, text_, o == Outcome::Data ? run_.asked[at_].firstByte : 0, cut};
+    // Two long silences say as much as four.
+    if (turn_ == 1 && o == Outcome::Silent && round_[0].outcome == Outcome::Silent) round_[2] = round_[3] = round_[1], turn_ = 3;
     if (++turn_ < 4) return begin();
     turn_ = 0;
     auto& a = run_.asked[at_];

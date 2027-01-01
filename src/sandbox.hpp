@@ -24,6 +24,7 @@ public:
         bool lossy6 = false;     // IPv6 packets that leave the private link get lost
         bool spare4 = false;     // an IPv4 address that leads nowhere
         std::string resolvConf, nsswitch, hosts;  // files mounted over the system's own
+        std::string folder;      // where they are, removed if rsSixOnly is killed
         std::vector<Addr> hostPorts;  // loopback addresses to listen on for the relay
     };
 

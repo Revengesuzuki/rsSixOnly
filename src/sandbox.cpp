@@ -28,7 +28,7 @@
 
 namespace six {
 
-enum class Tag : int { Socket, Ask, Signal, Notify, HostPort, Table, Reply, NoStart, Exit, Failed };
+enum class Tag : int { Socket, Ask, Signal, Notify, HostPort, Table, Reply, NoStart, Exit, Failed, Done };
 
 struct Packet {
     Tag tag{};
@@ -374,6 +374,7 @@ void reapLeftovers() {
 
 [[noreturn]] void helperProcess(const Sandbox::Options& o, const Caller& caller, const Permissions& rights, int ctl) {
     pid_t cmd = -1;
+    bool killed = false;  // rsSixOnly is gone without a word
     try {
         // No death signal here: when rsSixOnly is killed, the end of the control
         // socket says so, and what the command started still gets cleaned up.
@@ -437,7 +438,11 @@ void reapLeftovers() {
             }
             if (pf[0].revents) {
                 Packet q;
-                if (!recvPacket(ctl, q)) break;
+                if (!recvPacket(ctl, q)) {
+                    killed = true;
+                    break;
+                }
+                if (q.tag == Tag::Done) break;
                 if (q.tag == Tag::Socket) serveSocket(ctl, q);
                 if (q.tag == Tag::Ask) serveAsk(ctl, q);
                 // Ctrl-C goes to a whole process group, here the command's own.
@@ -450,6 +455,7 @@ void reapLeftovers() {
         sendPacket(ctl, p);
     }
     reapLeftovers();
+    if (killed) removeFolder(o.folder);
     _exit(0);
 }
 
@@ -491,6 +497,7 @@ Sandbox::Sandbox(const Options& o) {
 Sandbox::~Sandbox() {
     // Closing the listener first frees calls that still wait for an answer.
     notify_.reset();
+    sendPacket(ctl_.get(), {Tag::Done, 0, {}, {}});
     ctl_.reset();
     waitpid(helper_, nullptr, 0);
     setrlimit(RLIMIT_NOFILE, &files_);
