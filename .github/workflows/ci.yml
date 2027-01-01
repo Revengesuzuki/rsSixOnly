@@ -52,7 +52,7 @@ jobs:
             sh -c 'pg_isready -h 127.0.0.1 && curl -sS -o /dev/null https://www.google.com/'
           jq -e '.result == "no-dependency"' "$RUNNER_TEMP/r.json"
       - name: The released action downloads its program
-        uses: Revengesuzuki/rsSixOnly@v2.0.0
+        uses: Revengesuzuki/rsSixOnly@v3.0.0
         with:
           run: curl -sS -o /dev/null https://www.google.com/
       # The one that the steps above compiled is not static.
