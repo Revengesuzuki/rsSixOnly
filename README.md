@@ -130,6 +130,30 @@ The command runs normally and then where both protocols are there, but no IPv6 p
 
 The second run takes up to three minutes, plus twice the time of the normal one. `--for 15` ends each run after 15 seconds, which is enough to find a wait of 10. Your own machine needs no IPv6 for this. The packets get lost only inside the network that rsSixOnly makes for the command.
 
+## Servers that answer IPv6 differently
+
+A server can have its port open over both protocols and still turn away people with an IPv6 address. The allowlist knows only IPv4, or the code cuts the address at the first colon. `--same-answers` starts your server, asks every TCP port that it opens over IPv4 and over IPv6, and compares the answers:
+
+```console
+$ rssixonly --same-answers -- python3 server.py
+rssixonly: run in which the command is asked over IPv4 and IPv6
+
+Answers differently over IPv6: port 8080 (tcp)
+    python3.13 server.py, 3 times
+    The answer begins with "HTTP/1.0 200 OK" over IPv4 and "HTTP/1.0 403 Forbidden" over IPv6.
+rssixonly: 1 answer differs between IPv4 and IPv6
+```
+
+The questions come from two addresses that are reserved for examples, 198.51.100.66 and 2001:db8:51:100::66, so the server takes them for another machine on the internet. They stay inside the private network. The server has to listen on all addresses and stay in the foreground. It runs once and is ended when everything has been asked.
+
+Each port gets a GET request for `/`, unless the server speaks first, as mail servers do. Then its greeting is compared. To ask for something else, name it, as often as you like:
+
+```sh
+rssixonly --ask http://localhost:8080/login --ask http://localhost:8080/api/me -- ./server
+```
+
+Every question is asked twice over each protocol. What also changes between two answers over the same protocol, such as a clock or a counter, does not count, and neither does the address of the asker in an answer. A difference has to show in three rounds. It is not always a mistake: a server can greet people with IPv6 on purpose.
+
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
 ## Exit codes
@@ -140,7 +164,7 @@ The second run takes up to three minutes, plus twice the time of the normal one.
 | 1 | at least one IPv4 dependency |
 | 2 | could not check |
 
-With `--broken-ipv6`, 0 means that no connection waited long, and 1 that at least one did or never went back to IPv4.
+With `--broken-ipv6`, 0 means that no connection waited long, and 1 that at least one did or never went back to IPv4. With `--same-answers` or `--ask`, 0 means the same answers over both protocols, and 1 at least one that differs.
 
 ## Findings
 
@@ -158,10 +182,11 @@ With `--broken-ipv6`, 0 means that no connection waited long, and 1 that at leas
 | Destination refuses IPv6 | The server accepts connections over IPv4 only. Your machine needs IPv6 of its own to see this. | `destination-refuses-ipv6` |
 | Never goes back to IPv4 | Only with `--broken-ipv6`. The program tried IPv6, got no answer and did not try IPv4. | `no-ipv4-fallback` |
 | Goes back to IPv4 late | Only with `--broken-ipv6`. The program waited 10 seconds or longer before it tried IPv4. | `slow-ipv4-fallback` |
+| Answers differently over IPv6 | Only with `--same-answers` or `--ask`. The outcome, the status, a header or the content differed each time. | `different-answer-over-ipv6` |
 
 A program that tries IPv6 and also IPv4 is not reported, and neither is anything on 127.0.0.1, with the exceptions in the table. A finding is a dependency, which is not always a mistake: some libraries document IPv4 as their default. `--ignore NAME` hides a destination and `--ignore :PORT` a port.
 
-With `--nat64`, the exit code still counts every finding, and each finding in the JSON report has a field `nat64`: `true` if it is a dependency on such a network too, `false` if not, and `null` if that run did not show it. With `--broken-ipv6`, the `result` in the report is `copes`, `does-not-cope` or `could-not-check`.
+With `--nat64`, the exit code still counts every finding, and each finding in the JSON report has a field `nat64`: `true` if it is a dependency on such a network too, `false` if not, and `null` if that run did not show it. With `--broken-ipv6`, the `result` in the report is `copes`, `does-not-cope` or `could-not-check`, and with `--same-answers` or `--ask` it is `same-answers`, `different-answers` or `could-not-check`.
 
 `--json FILE` also writes the result to a file, with all findings. An older report is replaced. Any other file that is not empty stays as it is. The terminal shows the first five of one kind for each program.
 
@@ -170,7 +195,7 @@ With `--nat64`, the exit code still counts every finding, and each finding in th
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
 ```yaml
-- uses: Revengesuzuki/rsSixOnly@v2.0.0
+- uses: Revengesuzuki/rsSixOnly@v3.0.0
   with:
     run: ./run-client.sh
     options: --ignore github.com
@@ -188,13 +213,15 @@ The last broad measurement used 65 commands: servers, clients and libraries from
 
 `--broken-ipv6` was measured with the same 134 commands. The right answers came from the packets on a network whose router drops IPv6. 118 of the commands use TCP, and 57 of those do not cope: 28 wait for more than ten seconds, and 29 never try IPv4. rsSixOnly got 116 of the 118 right, raised no false alarm and gave no answer for two.
 
+`--same-answers` was measured with 86 server commands, 29 of them with a restriction or a fault put in on purpose. The right answers came from curl and nc in plain network namespaces and were written down first. 68 commands gave a clear one there. rsSixOnly got 66 of those right, raised no false alarm, missed nothing and gave no answer for two. The other 18 did not start there or gave no usable answer.
+
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
 ## How it works
 
 Both runs happen in a network of their own. The kernel reports each `connect`, `bind`, `listen` and `send` call to rsSixOnly and then carries it out as usual, so Go programs that bypass the C library are covered too.
 
-DNS questions go to your own resolver. IPv6 connections are passed on to the real destination. If your machine has no IPv6, they go to the IPv4 address of the same name, and a note says that the server itself was not checked. rsSixOnly makes no connections of its own apart from DNS questions about the names that the command looked up.
+DNS questions go to your own resolver. IPv6 connections are passed on to the real destination. If your machine has no IPv6, they go to the IPv4 address of the same name, and a note says that the server itself was not checked. rsSixOnly makes no connections of its own apart from DNS questions about the names that the command looked up. With `--same-answers` and `--ask` it also connects to your server, inside the private network.
 
 Under sudo it runs `/usr/bin/id` and `/usr/bin/getent` to find out who you are. Besides those it starts only your command. The addresses, routes, firewall and other settings of the machine stay as they are.
 
@@ -209,6 +236,7 @@ Under sudo it runs `/usr/bin/id` and `/usr/bin/getent` to find out who you are. 
 - Ping and other packets without TCP or UDP count only when the command fails without IPv4. The private network answers a ping itself, whether the destination exists or not.
 - The network of `--nat64` uses the prefix `64:ff9b::/96`, which RFC 6052 sets aside for this. Operators can choose another one. A phone, or a computer with 464XLAT, also gets an IPv4 address of its own there. This network does not have that.
 - `--broken-ipv6` looks at TCP connections only. If a program has several connections to the same port of the same server at once and one of them hangs, the others can hide that.
+- `--same-answers` does not speak TLS and sends nothing but GET requests over TCP, without a login. It reads up to 256 KB of an answer, for 10 seconds at most, and asks up to 50 ports. A port that never answers takes 40 seconds. If the server repeats the address of the asker in a shortened form, that counts as a difference.
 - `io_uring` is reported to the command as unavailable. 32-bit programs are noticed but not checked.
 - Names come from `/etc/hosts` and DNS. mDNS and other name services are off.
 - If files from the first run stop the second, let the command clean up after itself.

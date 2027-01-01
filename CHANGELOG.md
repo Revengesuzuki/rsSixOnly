@@ -2,6 +2,16 @@
 
 Older versions are described on the [releases page](https://github.com/Revengesuzuki/rsSixOnly/releases) and in [PLAN.md](PLAN.md).
 
+## 3.0.0
+
+New: servers that answer people with an IPv6 address differently. An allowlist that knows only IPv4 or an address cut at the first colon does not show as long as the server only has to have its port open.
+
+- `--same-answers` starts a server on a network with both protocols, asks each TCP port that it opens over IPv4 and over IPv6, as another machine would, and compares the answers. Clocks, counters and the address of the asker do not count as a difference.
+- `--ask URL` asks for a certain address, for example `http://localhost:8080/login`. It can be given several times.
+- The report, the JSON file, the warnings and the summary page of a workflow know the new finding, "Answers differently over IPv6".
+
+This is a separate question, so the run without IPv4 does not take place with the new options. Without them nothing changes, neither the runs nor the report. Servers that speak TLS cannot be asked.
+
 ## 2.0.0
 
 New: networks where IPv6 is there, but its packets get lost. Some programs turn to IPv4 there after a fraction of a second, others wait for two minutes or never try it.
