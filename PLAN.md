@@ -681,7 +681,7 @@ Every command in it was run on Debian 13, with a small name server and web serve
 ### Tried for 3.1.0
 
 - The whole source was read once. Each fault in the CHANGELOG that a test can show has one.
-- The end-to-end tests ran with the released file on Fedora 32 and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04, and on Debian 13 for arm64 in an emulator, as a normal user, under sudo and as root, except that Ubuntu lets no normal user create a network. All cases passed but one: on the emulated arm64 processor a test that expects waits of 0.1 and 0.3 seconds measured a little more in one of two runs. The same case passes on real arm64 hardware in the CI.
+- The end-to-end tests ran with the released file on Fedora 32 and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04, and on Debian 13 for arm64 in an emulator, as a normal user, under sudo and as root, except that Ubuntu lets no normal user create a network. All cases passed but one: on the emulated arm64 processor a test that expects waits of 0.1 and 0.3 seconds measured up to 0.1 seconds more in two of three runs. The same case passes on real arm64 hardware in the CI.
 - 61 cases with servers that have bad manners came out clean with the sanitizers on. The comparison of answers took 800,000 random inputs.
 - On Ubuntu 24.04 the whole machine was compared before and after twelve runs and 20 signals. Nothing was left or changed, and after SIGKILL the folder in `/tmp` was gone as well.
 - The reports of 216 commands were compared with those of 2.0.0, without `--same-answers`. All had the same findings. Four differed in all repetitions, in a time by 0.1 seconds or in the exit code that the command itself gave.
