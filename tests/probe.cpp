@@ -161,13 +161,17 @@ static int answers(const std::string& kind) {
                     std::string text = "visit " + std::to_string(++visits) + " from " + ip + "\n";
                     if (kind == "endless") text = "", out = "HTTP/1.1 200 OK\r\n\r\n";
                     if (kind == "cuts") text = "name " + std::string(ip).substr(0, std::string(ip).find(':')) + "\n";
+                    if (kind == "shortens") text = "from " + std::string(six ? "2001:db8:51:100::\\/64" : "198.51.100.0\\/24") + ", number " + (six ? "42540766411380520570659252784450240614" : "3325256770") + "\n";
+                    if (kind == "hesitates") text = "", out = "HTTP/1.1 200 OK\r\n\r\npart one\n";
+                    if (kind == "hints") out = "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n";
                     const bool missing = kind == "missing";
-                    const bool deny = six && (kind == "denies" || (kind == "path" && ask.starts_with("GET /a?b=1 HTTP/1.1\r\nHost: my.test:7009\r\n")));
-                    if (out.empty()) out = std::string("HTTP/1.1 ") + (missing ? "404 Not Found" : deny ? "403 Forbidden" : "200 OK") + "\r\nContent-Length: " + std::to_string(text.size()) +
+                    const bool deny = six && (kind == "denies" || kind == "hints" || (kind == "path" && ask.starts_with("GET /a?b=1 HTTP/1.1\r\nHost: my.test:7009\r\n")));
+                    if (out.empty() || kind == "hints") out += std::string("HTTP/1.1 ") + (missing ? "404 Not Found" : deny ? "403 Forbidden" : "200 OK") + "\r\nContent-Length: " + std::to_string(text.size()) +
                           (six && kind == "header" ? "\r\nX-Secret: 1" : "") + "\r\n\r\n" + text;
                 }
             }
             (void)!send(c, out.data(), out.size(), MSG_NOSIGNAL);
+            if (kind == "hesitates") usleep(six ? 2500000 : 1000), (void)!send(c, "part two\n", 9, MSG_NOSIGNAL);
             while (kind == "endless" && send(c, "tick\n", 5, MSG_NOSIGNAL) == 5) usleep(300000);
             close(c);
         }

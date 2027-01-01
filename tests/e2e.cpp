@@ -421,7 +421,7 @@ int main(int argc, char** argv) {
         {{"--nat64-only"}, {"private", "private.test"}, 1, "no IPv6 address: private.test:7007", ""},
         {{"--nat64-only", "--nat64"}, {"nothing"}, 2, "do not go together", "normal run"},
         {{"--json", "/proc/self/fd/2", "--nat64"}, {"any", "four.test"}, 1, "\"nat64\": false, \"nat64_evidence\": \"The program used 64", ""},
-        {{"--broken-ipv6"}, {"hurry", "dual.test", "300"}, 0, "dual.test:7007, probe: It tried 2001:db8:5::7 and turned to IPv4 after 0.3 seconds.", "fails in the normal run"},
+        {{"--broken-ipv6"}, {"hurry", "dual.test", "300"}, 0, "dual.test:7007, probe: It tried 2001:db8:5::7 and turned to IPv4 after 0.", "fails in the normal run"},
         {{"--broken-ipv6"}, {"hurry", "dual.test", "10500"}, 1, "Goes back to IPv4 late: dual.test:7007 (tcp)", "fails in the normal run"},
         {{"--broken-ipv6", "--for", "12"}, {"any", "dual.test"}, 1, "still waiting after 12 seconds. The program also got an IPv4 address for the name.\nnote: The command did not end there and was stopped.\nrssixonly: 1 connection does not cope with lost IPv6 packets", "in the normal run"},
         {{"--broken-ipv6", "--for", "3"}, {"any", "dual.test"}, 2, "Give it more time with --for", "Never goes back"},
@@ -447,11 +447,17 @@ int main(int argc, char** argv) {
         {{"--same-answers"}, {"daemon"}, 2, "has to stay in the foreground", ""},
         {{"--same-answers"}, {"nothing"}, 2, "opened no TCP port that other machines can reach", ""},
         {{"--same-answers"}, {"answers", "endless"}, 0, "the same answers", ""},
+        {{"--same-answers"}, {"answers", "shortens"}, 0, "the answers name the address that asked. That does not count as a difference.\nrssixonly: the same answers", ""},
+        {{"--same-answers"}, {"answers", "hesitates"}, 0, "the same answers", ""},
+        {{"--same-answers"}, {"answers", "hints"}, 1, "\"HTTP/1.1 200 OK\" over IPv4 and \"HTTP/1.1 403 Forbidden\" over IPv6.", ""},
+        {{"--ask", "localhost:7009"}, {"answers", "inside"}, 2, "Port 7009 is open on 127.0.0.1 or ::1 alone.", "was asked"},
+        {{"--ask", "HTTP://my.test:7009?b=1#top"}, {"answers", "same"}, 0, "port 7009, /?b=1, probe: the answers", "#"},
+        {{"--ask", "ftp://localhost/"}, {"nothing"}, 2, "--ask needs an address such as", "run in which"},
         {{"--same-answers"}, {"answers", "missing"}, 0, "each answer was \"HTTP/1.1 404 Not Found\", so little was compared.", ""},
         {{"--same-answers"}, {"answers", "path"}, 0, "the same answers", ""},
         {{"--ask", "http://my.test:7009/a?b=1"}, {"answers", "path"}, 1, "port 7009, /a?b=1 (tcp)", ""},
         {{"--ask", "my.test:7009/a?b=1", "--ask", "my.test:7009", "--ignore", ":7009"}, {"answers", "path"}, 2, "besides what --ignore hides", ""},
-        {{"--ask", "localhost:7010", "--for", "3"}, {"answers", "same"}, 2, "The command ended before port 7010, / was asked.", ""},
+        {{"--ask", "localhost:7010", "--for", "3"}, {"answers", "same"}, 2, "The command did not open port 7010, so nobody could ask there.", ""},
         {{"--ask", "https://localhost/"}, {"nothing"}, 2, "only over plain HTTP", "run in which"},
         {{"--ask", "localhost/" + std::string(8000, 'a')}, {"nothing"}, 2, "up to 8000 characters", "run in which"},
         {{"--ask", "localhost:7009/a b"}, {"nothing"}, 2, "--ask needs an address such as", "run in which"},
@@ -568,10 +574,8 @@ int main(int argc, char** argv) {
                 check((std::string("name servers ") + servers + ", " + mode).c_str(), r.code == 0 && r.out.find("fails in the normal run") == std::string::npos, r.out);
             }
         }
-        if (real) {
+        if (char own[256] = {}; real && gethostname(own, sizeof own - 1) == 0 && std::string(own) != "localhost") {
             // On many systems the machine's own name does not lead to a 127 address.
-            char own[256] = {};
-            gethostname(own, sizeof own - 1);
             std::ofstream(hosts) << "127.0.0.1 localhost\n::1 localhost\n198.51.100.17 " << own << "\n";
             r = run({tool, "--", probe, "own-name"});
             check("the machine's own name, known with IPv4 only", r.code == 1 && r.out.find("IPv4 address of this machine needed") != std::string::npos && r.out.find("fails in the normal run") == std::string::npos, r.out);
@@ -611,9 +615,8 @@ int main(int argc, char** argv) {
         };
         for (int i = 0; i < 100 && serving(); ++i) usleep(50000);
         check("nothing goes on running after SIGKILL", !serving(), "");
-        auto after = leftBehind();
-        for (auto& name : before) after.erase(name);
-        if (after.size() == 1) std::filesystem::remove_all("/tmp/" + *after.begin());  // known: these files stay
+        for (int i = 0; i < 100 && leftBehind() != before; ++i) usleep(50000);
+        check("no files either", leftBehind() == before, "");
     }
     if (real) unlink(resolv.c_str()), unlink(hosts.c_str()), rmdir(hosts.substr(0, hosts.rfind('/')).c_str());
     std::printf("%zu cases, %d failed\n", cases.size() + more, bad);

@@ -993,6 +993,28 @@ int main() {
         CHECK(same({data(chunked + "fffffff\r\nab"), data(chunked + "zz"), data(chunked + "4"), data(chunked + "\r\n")}) != Same::No);
         // an address in two pieces
         CHECK(same({http(four + "\n"), data(chunked + "4\r\n2001\r\n11\r\n:db8:51:100::66\n\r\n0\r\n\r\n"), http(six + "\n"), http(four + "\n")}) == Same::Yes);
+        // an address that was shortened on purpose, or written as a number
+        for (auto [a, b] : std::vector<std::pair<std::string, std::string>>{
+                 {"198.51.100.0", "2001:db8:51:100::"}, {"198.51.100.0/24", "2001:DB8:51:100::/64"}, {"198.51.100.0\\/24", "2001:db8:51::\\/48"}, {"198.51.0.0/16", "2001:db8::/32"},
+                 {"198.51.100.xxx", "2001:db8:51:xxxx:xxxx:xxxx:xxxx:xxxx"}, {"198.51.100.***", "2001:db8:51:100:*"}, {"198.51.*.*", "2001:db8:*"}, {"198.51.100", "2001:db8:51:100"}, {"198.51.100.x", "2001:0db8:0051:0100:0000:0000:0000:0000"},
+                 {"::ffff:198.51.100.0", "2001%3adb8%3A51%3A100%3a%3a"}, {"198.51.100.0", "2001:db8:51:100::1:2"}, {"198.51.100.66/32", "2001:db8:51:100::66/128"}, {"3325256770", "42540766411380520570659252784450240614"}, {"-969710526", "0x20010db8005101000000000000000066"},
+                 {"1113863110", "20010db8005101000000000000000066"}, {"0xC6336442", "2001:db8:51:100::66"}, {"ip-198-51-100-66", "ip-2001-db8-51-100--66"}, {"66.100.51.198.in-addr.arpa", "6.6.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.1.5.0.0.8.b.d.0.1.0.0.2.ip6.arpa"}})
+            for (std::string around : {"you: %, hi", "%: ok", "[%]", "<b>%</b>", "%"}) {
+                auto in = [&](const std::string& x) { return http(std::string(around).replace(around.find('%'), 1, x)); };
+                const bool fine = same({in(a), in(b), in(b), in(a)}) == Same::Yes;
+                if (!fine) std::printf("%s and %s in %s\n", a.c_str(), b.c_str(), around.c_str());
+                CHECK(fine);
+            }
+        // but a cut one that is no address any more, and other numbers, count
+        for (auto [a, b] : std::vector<std::pair<std::string, std::string>>{{"198.51.100.0", "2001"}, {"198.51.100.0", "2001:db80::"}, {"198", "2001"}, {"198.51.100.300", "2001:db8::"}, {"198.51.7.0", "2001:db8::"}, {"198.51.100.0/24 a", "2001:db8::/32 b"}, {"198.51.100.0/24a", "2001:db8::/24b"}, {"-969710526", "0"}, {"198.51", "2001:db8:"}, {"198.51.100.0.7", "2001:db8::"}})
+            CHECK(same({http(a), http(b), http(b), http(a)}) == Same::No);
+        // others first
+        const std::string hint = "HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\n";
+        CHECK(compareAnswers({data(hint + http("a").text), http("a"), http("a"), data(hint + http("a").text)}).same == Same::Yes);
+        CHECK(!complete(hint) && complete(hint + "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na") && !complete(hint + "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na"));
+        // one that does not end in time
+        auto slow = [&](const std::string& x) { Answer s = http(x); s.cut = true; return s; };
+        CHECK(compareAnswers({http("ab"), slow("a"), slow("a"), http("ab")}).why == "The answer over IPv6 did not end within 10 seconds, and the one over IPv4 did." && same({http("ab"), slow("a"), http("ab"), http("ab")}) == Same::Unclear);
         // answers that were cut, by their size and by the time
         auto page = [&](const std::string& ip) {
             std::string s = "HTTP/1.1 200 OK\r\n\r\n{";
@@ -1055,9 +1077,19 @@ int main() {
         CHECK(verdict({asked({other, other, other})}, hides).code() == 2);
         Asked cut{{"localhost", 80, "/", false}, {}};
         CHECK(verdict({cut}).unchecked[0] == "The command ended before port 80 was asked.");
+        {
+            Run r;
+            r.asked = {cut, cut};
+            CHECK(judgeSame(r, {}).unchecked == std::vector<std::string>{"The command did not open port 80, so nobody could ask there."});
+            r.inside[80] = 3;
+            CHECK(judgeSame(r, {}).unchecked[0].starts_with("Port 80 is open on 127.0.0.1 or ::1 alone."));
+        }
         cut.begun = cut.six = true;
         CHECK(verdict({cut}).unchecked[0] == "The command ended while port 80 was asked over IPv6.");
     }
+
+    // Nothing in a text from elsewhere controls the terminal.
+    CHECK(oneLine("a\x1b[2J\xc2\x9b" "31m\x9b \xc3\xa9 \xe2\x82\xac \xff\xc2") == "a?[2J?31m? \xc3\xa9 \xe2\x82\xac ??");
 
     std::printf("%d failed\n", bad);
     return bad != 0;
