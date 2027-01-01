@@ -679,7 +679,7 @@ Every command in it was run on Debian 13, with a small name server and web serve
 ### Tried for 3.0.0
 
 - The end-to-end tests ran with the released file on Fedora 32 and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04, each with its own kernel, and on Debian 13 for arm64 in an emulator. Each time as a normal user, under sudo and as root, except that Ubuntu lets no normal user create a network. All cases passed, apart from two.
-  - One case, the machine's own name known with IPv4 only, failed at first in five of the images, and on arm64. Their name was `localhost`, so there was nothing to test. With a name the whole set passed as root under sudo on Debian 12 and 13, and the case alone did on AlmaLinux 9, whose network service takes the name away again during the long run. It was not repeated on Fedora and arm64.
+  - One case, the machine's own name known with IPv4 only, failed at first in five of the images, and on arm64. Their name was `localhost`, so there was nothing to test. With a name all 210 cases passed under sudo on Fedora 45, Debian 12 and 13 and AlmaLinux 9. It was not repeated on Fedora 32 and arm64.
   - On arm64 one case of `--broken-ipv6` measured 0.4 seconds where the test allows 0.3, twice, while other emulated machines took the processor. It passed in the third run. The CI runs the same case on real arm64 hardware, and it passed there.
 - The test programs were static ones, built on Ubuntu 24.04, and not compiled on each system as before.
 - The 86 commands of the thirteenth round ran again with the released file. Each web server with a restriction on purpose that answered was found, and no web server without one was reported. The right answers were not measured again.
