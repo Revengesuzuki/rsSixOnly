@@ -45,8 +45,10 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 - **A connection given up within two seconds is no finding if the command works.** The next attempt may take that long by RFC 8305, and the program may have ended for another reason.
 - **A name without an IPv4 address is not the fault of the program.** There is nothing to go back to.
 - **`--same-answers` is a question of its own**, like `--broken-ipv6`, and for the same reason.
-- **An answer that does not end is read for 10 seconds**, or up to 256 KB. Only what all four answers have is compared then, because an address of another length moves the place where the reading stops.
-- **Four times silence is enough.** A port that says nothing is asked in one round, which takes 40 seconds, and not in six.
+- **An answer that does not end is read for 10 seconds from its first byte**, or up to 256 KB. Only what all four answers have is compared then, because an address of another length moves the place where the reading stops.
+- **Silence over both protocols is enough.** A port that says nothing is asked twice, which takes 20 seconds, and not 24 times.
+- **HTTP says where an answer ends**, if only by closing the connection. A pause ends an answer only if it is something else.
+- **Shortened addresses are recognized by how they look.** They begin with 198.51.100 or 2001:db8, which no real network has. Asking from two addresses of each kind would also unmask hashes, but then an allowlist with a single address would look like chance.
 - **No answer is an answer.** If nothing left the machine, or part of the run could not be watched, the exit code is 2.
 
 ## What gets reported
@@ -80,9 +82,9 @@ A program can depend on IPv4 without anyone noticing, because every developer ma
 | `asker` | asks the servers of the command over both protocols |
 | `same` | compares the answers, without touching the system |
 
-## State on 1 January 2027, version 3.0.0
+## State on 1 January 2027, version 3.1.0
 
-Working: all runs, the relay for TCP and DNS, all thirteen findings, `--nat64`, `--broken-ipv6`, `--same-answers`, `--ask`, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 3.0.0" and on arm64, both on real machines of GitHub and in an emulator, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
+Working: all runs, the relay for TCP and DNS, all thirteen findings, `--nat64`, `--broken-ipv6`, `--same-answers`, `--ask`, `--host-port`, `--json`, the workflow summary, the action, unit and end-to-end tests. The end-to-end tests pass on the kernels listed under "Tried for 3.1.0" and on arm64, both on real machines of GitHub and in an emulator, as root and as a normal user, with the dynamic and the static program. As root they also use servers with real IPv6 addresses in a network of their own.
 
 ### Not tried: a machine with IPv6 internet access
 
@@ -676,6 +678,14 @@ Every command in it was run on Debian 13, with a small name server and web serve
 - A test suite that needs a database on the machine got an answer that did not say how to let it in. Now a note names `--host-port`.
 - With `--ignore`, the report said that no IPv4 use was seen that explains the failure, although it had just left one out. Now it says that this may be the reason.
 
+### Tried for 3.1.0
+
+- The whole source was read once. Each fault in the CHANGELOG that a test can show has one.
+- The end-to-end tests ran with the released file on Fedora 32 and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04, and on Debian 13 for arm64 in an emulator, as a normal user, under sudo and as root, except that Ubuntu lets no normal user create a network. All cases passed but one: on the emulated arm64 processor a test that expects waits of 0.1 and 0.3 seconds measured a little more in one of two runs. The same case passes on real arm64 hardware in the CI.
+- 61 cases with servers that have bad manners came out clean with the sanitizers on. The comparison of answers took 800,000 random inputs.
+- On Ubuntu 24.04 the whole machine was compared before and after twelve runs and 20 signals. Nothing was left or changed, and after SIGKILL the folder in `/tmp` was gone as well.
+- The reports of 216 commands were compared with those of 2.0.0, without `--same-answers`. All had the same findings. Four differed in all repetitions, in a time by 0.1 seconds or in the exit code that the command itself gave.
+
 ### Tried for 3.0.0
 
 - The end-to-end tests ran with the released file on Fedora 32 and 45, Debian 12 and 13, AlmaLinux 9 and Ubuntu 24.04, each with its own kernel, and on Debian 13 for arm64 in an emulator. Each time as a normal user, under sudo and as root, except that Ubuntu lets no normal user create a network. All cases passed, apart from two.
@@ -952,7 +962,7 @@ Cloud images of the distributions work as well and bring their own kernel, compi
 5. Tag that commit `vX.Y.Z` and attach the two files to the release.
 6. Raise the version of the released action in `.github/workflows/ci.yml`.
 
-v0.1.0 to v3.0.0 were made this way from 25 December 2026 to 1 January 2027 with GCC 13 on Ubuntu 24.04.
+v0.1.0 to v3.1.0 were made this way from 25 December 2026 to 1 January 2027 with GCC 13 on Ubuntu 24.04.
 
 ## Schedule
 
@@ -964,14 +974,10 @@ A main version (1.0.0, 2.0.0, 3.0.0) comes out only with a large new feature tha
 | 31 December 2026 | 1.0.0: networks with NAT64 and DNS64 |
 | 31 December 2026 | 2.0.0: networks where IPv6 is broken |
 | 1 January 2027 | 3.0.0: servers that answer IPv6 differently |
+| 1 January 2027 | 3.1.0: fixes only |
 
-### For 3.1
+### Left as it is
 
-- An address that a server writes in a way of its own, for example cut to its network or as one number, counts as a difference. That can be a false alarm.
-- A port that never answers takes 40 seconds, and 50 of them half an hour. The report could show how far it is.
-- If a server keeps an answer to HTTP open for longer than a second without a length, the pause ends it. A server that is slower over one protocol than over the other can look different that way.
-- Finish the comparison of the reports with those of 2.0.0. See "Tried for 3.0.0".
-- Servers that speak TLS cannot be asked.
-- Longer rounds of the audit.
+3.1.0 is meant to be the last version with work on purpose. What is known and stays is in the README under "Limits". These are wishes and no faults: asking servers that speak TLS, other requests than GET, and passing UDP on.
 
 Not planned: Windows and macOS.

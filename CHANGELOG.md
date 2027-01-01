@@ -2,6 +2,21 @@
 
 Older versions are described on the [releases page](https://github.com/Revengesuzuki/rsSixOnly/releases) and in [PLAN.md](PLAN.md).
 
+## 3.1.0
+
+Only fixes. Most are for `--same-answers` and `--ask`.
+
+- An address of the asker that the server shortens, such as `198.51.100.0/24`, `198.51.100.xxx` or `2001:db8:51:100::`, no longer counts as a difference. Neither does one written as a number, backwards or with dashes.
+- An HTTP answer that pauses for more than a second is read to its end. It looked different when the server was slower over one protocol.
+- An answer that ends in time over one protocol only is reported as that.
+- Answers that come after another one, such as `103 Early Hints`, are compared, and not the first one.
+- A port that never answers takes 20 seconds instead of 40.
+- `--ask` no longer waits a minute for a port that is open on 127.0.0.1 or ::1 alone, and says so. It also says when the command never opened the port.
+- If the server ends while it is asked, the report always names the protocol over which that happened.
+- `--ask` leaves out what follows a `#`, as browsers do, and understands `HTTP://` and `http://localhost:8080?a=b`.
+- After SIGKILL, rsSixOnly removes its folder in `/tmp` as well.
+- Characters from U+0080 to U+009F, which control some terminals, and bytes that are no letter appear as `?` in the report.
+
 ## 3.0.0
 
 New: servers that answer people with an IPv6 address differently. An allowlist that knows only IPv4 or an address cut at the first colon does not show as long as the server only has to have its port open.

@@ -152,7 +152,7 @@ Each port gets a GET request for `/`, unless the server speaks first, as mail se
 rssixonly --ask http://localhost:8080/login --ask http://localhost:8080/api/me -- ./server
 ```
 
-Every question is asked twice over each protocol. What also changes between two answers over the same protocol, such as a clock or a counter, does not count, and neither does the address of the asker in an answer. A difference has to show in three rounds. It is not always a mistake: a server can greet people with IPv6 on purpose.
+Every question is asked twice over each protocol. What also changes between two answers over the same protocol, such as a clock or a counter, does not count, and neither does the address of the asker in an answer, whole or shortened. A difference has to show in three rounds. It is not always a mistake: a server can greet people with IPv6 on purpose.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
@@ -195,7 +195,7 @@ With `--nat64`, the exit code still counts every finding, and each finding in th
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
 ```yaml
-- uses: Revengesuzuki/rsSixOnly@v3.0.0
+- uses: Revengesuzuki/rsSixOnly@v3.1.0
   with:
     run: ./run-client.sh
     options: --ignore github.com
@@ -236,12 +236,12 @@ Under sudo it runs `/usr/bin/id` and `/usr/bin/getent` to find out who you are. 
 - Ping and other packets without TCP or UDP count only when the command fails without IPv4. The private network answers a ping itself, whether the destination exists or not.
 - The network of `--nat64` uses the prefix `64:ff9b::/96`, which RFC 6052 sets aside for this. Operators can choose another one. A phone, or a computer with 464XLAT, also gets an IPv4 address of its own there. This network does not have that.
 - `--broken-ipv6` looks at TCP connections only. If a program has several connections to the same port of the same server at once and one of them hangs, the others can hide that.
-- `--same-answers` does not speak TLS and sends nothing but GET requests over TCP, without a login. It reads up to 256 KB of an answer, for 10 seconds at most, and asks up to 50 ports. A port that never answers takes 40 seconds. If the server repeats the address of the asker in a shortened form, that counts as a difference.
+- `--same-answers` does not speak TLS and sends nothing but GET requests over TCP, without a login. It reads up to 256 KB of an answer, for 10 seconds at most, and asks up to 50 ports. A port that never answers takes 20 seconds. It recognizes the address of the asker in an answer, also shortened or as a number, but not something computed from it, such as a hash. That counts as a difference.
 - `io_uring` is reported to the command as unavailable. 32-bit programs are noticed but not checked.
 - Names come from `/etc/hosts` and DNS. mDNS and other name services are off.
 - If files from the first run stop the second, let the command clean up after itself.
 - Only code that runs can be checked.
-- If rsSixOnly itself is killed with SIGKILL, a small folder named `/tmp/rssixonly.` plus six random characters stays behind. It holds copies of the lists of hosts and name servers. Delete it by hand when no rsSixOnly is running.
+- If all processes of rsSixOnly are killed with SIGKILL at once, or the machine loses power, a small folder named `/tmp/rssixonly.` plus six random characters stays behind. It holds copies of the lists of hosts and name servers. Delete it by hand when no rsSixOnly is running.
 
 ## License
 
